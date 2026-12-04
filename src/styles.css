@@ -539,3 +539,7 @@ a.tilt { display: block; text-decoration: none; }
 .pairlist > div button:hover, .pairlist > div button.on { background: rgba(157,255,200,.07); }
 .locked { display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; border: 1px dashed var(--line-2); padding: 11px 12px; background: #080a0a; }
 .locked b { font: 500 13.5px var(--mono); color: var(--ink); } .locked em { font-style: normal; font: 500 10.5px var(--mono); letter-spacing: .1em; text-transform: uppercase; color: var(--faint); }
+
+.xlink { display: grid; place-items: center; width: 38px; height: 38px; flex: none; margin-right: -16px; border: 1px solid var(--line-2); color: var(--muted); transition: color .2s, border-color .2s, background .2s; }
+.xlink:hover { color: var(--hl); border-color: var(--hl); background: rgba(157,255,200,.07); }
+@media (max-width: 560px) { .nav .wrap { gap: 12px; } .xlink { width: 34px; height: 34px; margin-right: -4px; } }

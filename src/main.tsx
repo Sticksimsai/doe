@@ -43,6 +43,7 @@ function Shell() {
             <NavLink to="/wallets">My Does</NavLink>
             <NavLink to="/how">How it works</NavLink>
           </nav>
+          <a className="xlink" href="https://x.com/doewallets" target="_blank" rel="noreferrer" aria-label="Doe on X"><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path fill="currentColor" d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z"/></svg></a>
           <ConnectButton />
         </div>
       </header>
@@ -71,7 +72,7 @@ function Shell() {
       </main>
       <footer><div className="wrap">
         <div><Logo /><p>Doe builds transactions and relays them. It never holds your keys or your coins. Disposable wallets limit what a bad coin can reach. They do not make you anonymous.</p></div>
-        <nav><Link to="/">Trade</Link><Link to="/launch">Launch</Link><Link to="/wallets">My Does</Link><Link to="/how">How it works</Link></nav>
+        <nav><Link to="/">Trade</Link><Link to="/launch">Launch</Link><Link to="/wallets">My Does</Link><Link to="/how">How it works</Link><a href="https://x.com/doewallets" target="_blank" rel="noreferrer">X</a></nav>
       </div></footer>
     </Cfg.Provider>
   );
