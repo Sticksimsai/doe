@@ -128,6 +128,69 @@ app.get('/api/coin/:mint', wrap(async (req, res) => {
   res.json(c);
 }));
 
+// ── Price chart: candles under Doe's own name ──────────────────────────
+// Candles come from GeckoTerminal's public API. A coin too new to be indexed there is read
+// straight off its bonding curve: each trade moves SOL and tokens through the curve account.
+const TF = { '1m': [60, 'minute', 1], '5m': [300, 'minute', 5], '15m': [900, 'minute', 15], '1h': [3600, 'hour', 1], '4h': [14400, 'hour', 4], '1d': [86400, 'day', 1] };
+const chartCache = cached(15_000), lastGood = new Map(), curveTrades = new Map();
+async function geckoBars(pool, tf) {
+  const [, unit, agg] = TF[tf];
+  const d = await getJson(`https://api.geckoterminal.com/api/v2/networks/solana/pools/${pool}/ohlcv/${unit}?aggregate=${agg}&limit=300&currency=usd`, 7000);
+  return (d?.data?.attributes?.ohlcv_list || []).map(([t, o, h, l, c, v]) => ({ t: t * 1000, o: +o, h: +h, l: +l, c: +c, v: +v }))
+    .filter((b) => b.c > 0 && b.o > 0).sort((a, b) => a.t - b.t);
+}
+async function readCurveTrades(mint) {
+  const [pda] = PublicKey.findProgramAddressSync([Buffer.from('bonding-curve'), new PublicKey(mint).toBuffer()], PUMP_PROGRAM);
+  const curve = pda.toBase58(), have = curveTrades.get(mint) || { list: [], newest: null };
+  const sigs = (await connection.getSignaturesForAddress(pda, { limit: have.newest ? 60 : 120, ...(have.newest ? { until: have.newest } : {}) })).filter((x) => !x.err);
+  const out = [];
+  for (let i = 0; i < sigs.length; i += 4) {
+    const txs = await Promise.all(sigs.slice(i, i + 4).map((x) => connection.getTransaction(x.signature, { maxSupportedTransactionVersion: 0, commitment: 'confirmed' }).catch(() => null)));
+    txs.forEach((tx, k) => {
+      if (!tx?.meta) return;
+      const keys = [...tx.transaction.message.staticAccountKeys, ...(tx.meta.loadedAddresses?.writable || []), ...(tx.meta.loadedAddresses?.readonly || [])].map((a) => a.toBase58());
+      const idx = keys.indexOf(curve); if (idx < 0) return;
+      const dSol = (tx.meta.postBalances[idx] - tx.meta.preBalances[idx]) / 1e9;
+      const amt = (list) => Number((list || []).find((b) => b.mint === mint && b.owner === curve)?.uiTokenAmount?.uiAmountString || 0);
+      const dTok = amt(tx.meta.postTokenBalances) - amt(tx.meta.preTokenBalances);
+      if (!dSol || !dTok || Math.sign(dSol) === Math.sign(dTok)) return; // not a trade: SOL in means tokens out
+      out.push({ t: (tx.blockTime || sigs[i + k].blockTime || 0) * 1000, sol: Math.abs(dSol), tokens: Math.abs(dTok) });
+    });
+  }
+  const list = [...have.list, ...out].sort((a, b) => a.t - b.t).slice(-1500);
+  curveTrades.set(mint, { list, newest: sigs[0]?.signature || have.newest });
+  if (curveTrades.size > 150) curveTrades.delete(curveTrades.keys().next().value);
+  return list;
+}
+function barsFromTrades(trades, sec, solPrice) {
+  const ms = sec * 1000, map = new Map(); let prev = 0;
+  for (const tr of trades) {
+    const p = (tr.sol / tr.tokens) * solPrice, k = Math.floor(tr.t / ms) * ms, b = map.get(k), v = tr.sol * solPrice;
+    if (!b) map.set(k, { t: k, o: prev || p, h: Math.max(prev || p, p), l: Math.min(prev || p, p), c: p, v });
+    else { b.h = Math.max(b.h, p); b.l = Math.min(b.l, p); b.c = p; b.v += v; }
+    prev = p;
+  }
+  return [...map.values()].slice(-300);
+}
+app.get('/api/chart/:mint', wrap(async (req, res) => {
+  const mint = pk(req.params.mint, 'coin address').toBase58();
+  const tf = TF[req.query.tf] ? String(req.query.tf) : '5m', key = `${mint}:${tf}`;
+  const out = await chartCache(key, async () => {
+    const c = await coinInfo(mint).catch(() => null);
+    const supply = c?.priceUsd ? Math.round(c.marketCap / c.priceUsd) || 1e9 : 1e9;
+    let bars = [], source = '';
+    if (c?.pair) { try { bars = await geckoBars(c.pair, tf); source = 'index'; } catch {} }
+    if (bars.length < 2 && c?.isPump && !c.graduated) {
+      try { const own = barsFromTrades(await readCurveTrades(mint), TF[tf][0], c.solUsd || await solUsd()); if (own.length >= bars.length) { bars = own; source = 'chain'; } } catch (e) { console.error('chart', mint, e?.message || e); }
+    }
+    if (!bars.length && lastGood.has(key)) return lastGood.get(key);
+    const v = { tf, sec: TF[tf][0], supply, bars, source };
+    if (bars.length) { lastGood.set(key, v); if (lastGood.size > 600) lastGood.delete(lastGood.keys().next().value); }
+    return v;
+  });
+  res.json(out);
+}));
+
 // ── New coins on Pump.fun, streamed from PumpPortal ────────────────────
 let feed = [];
 function listen() {

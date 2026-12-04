@@ -7,6 +7,7 @@ import * as D from '../disposable';
 import type { Balances } from '../disposable';
 import { Cipher, Copy, DoeSetup, Num, Out, Relay, Thumb, ensureFunded, useActiveDoe, useToast } from '../ui';
 import { useConfig } from '../main';
+import Chart from '../chart';
 
 const BUFFER = 0.01; // SOL kept aside for the coin's token account and network fees
 
@@ -100,11 +101,7 @@ export default function Coin() {
             <div className="row between small" style={{ marginBottom: 6 }}><span className="label">Bonding curve</span><span className="mono">{Math.round(coin.progress * 100)}% to graduation</span></div>
             <div className="prog"><i style={{ width: `${Math.round(coin.progress * 100)}%` }} /></div>
           </>)}
-          <div className="chart">
-            {coin.pair
-              ? <iframe title="Price chart" src={`https://dexscreener.com/solana/${coin.pair}?embed=1&theme=dark&trades=0&info=0`} loading="lazy" />
-              : <div className="chart-none">This coin is too new for a chart. It usually appears within a few minutes of the first trades.</div>}
-          </div>
+          <Chart mint={coin.mint} live={coin.priceUsd} />
           {coin.description && <p className="muted" style={{ marginTop: 16, maxWidth: 680 }}>{coin.description}</p>}
         </section>
 
