@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { api, ago, compact, isAddress, short, type FeedCoin } from '../api';
-import { Thumb, useActiveDoe, DoeSetup, Cipher, Enc, Relay, Reveal } from '../ui';
+import { Thumb, useActiveDoe, DoeSetup, Cipher, Enc, Relay, Reveal, Tilt, DoeCard, WaveField } from '../ui';
 import { useConfig } from '../main';
 
 type Feed = { solUsd: number; launched: (FeedCoin & { creator: string })[]; fresh: FeedCoin[] };
@@ -27,6 +27,7 @@ export default function Home() {
   return (
     <div className="wrap">
       <section className="hero">
+        <WaveField />
         <div>
           <h1><span className="l">Your wallet</span><span className="l">was <Cipher text="never" delay={700} hold={2600} /></span><span className="l">here.</span></h1>
           <p className="lede">Doe launches and trades Pump.fun coins through a <b>disposable wallet</b> made in your browser. Your main wallet signs one plain SOL transfer, and nothing else.</p>
@@ -41,17 +42,17 @@ export default function Home() {
             <Link to="/how" className="link">How it works</Link>
           </div>
         </div>
-        <div className="dossier" aria-hidden="true"><i className="tick tl" /><i className="tick tr" /><i className="tick bl" /><i className="tick br" />
-          <div className="dossier-top"><div><span className="label">Record of trade</span><b>Doe, J.</b></div><span className="tag hl">Encrypted view</span></div>
-          <dl>
-            <div><dt>Buyer on record</dt><dd>{doe ? short(doe.address, 5) : '8pZPu…kcbbx'}</dd></div>
-            <div><dt>Main wallet</dt><dd className="hidden"><Enc n={16} /></dd></div>
-            <div><dt>Signed by main wallet</dt><dd>1 SOL transfer</dd></div>
-            <div><dt>Approvals given to coins</dt><dd>0</dd></div>
-            <div><dt>Keys held by Doe</dt><dd>0</dd></div>
-          </dl>
-          <span className="stamp">Out of reach</span>
-          <p className="dossier-foot">The coin's contract only ever meets the disposable wallet.</p>
+        <div className="stage" aria-hidden="true">
+          <svg className="orbits" viewBox="0 0 520 520">
+            <ellipse cx="260" cy="260" rx="250" ry="92" className="o1" /><ellipse cx="260" cy="260" rx="250" ry="92" className="o2" /><ellipse cx="260" cy="260" rx="250" ry="92" className="o3" />
+            <circle r="5" className="e1"><animateMotion dur="7s" repeatCount="indefinite" path="M10,260 a250,92 0 1,0 500,0 a250,92 0 1,0 -500,0" /></circle>
+            <circle r="4" className="e2"><animateMotion dur="11s" repeatCount="indefinite" path="M510,260 a250,92 0 1,1 -500,0 a250,92 0 1,1 500,0" /></circle>
+          </svg>
+          <DoeCard big label={doe?.label || 'Doe 01'} address={doe?.address} />
+          <div className="pop p1"><i className="pip" /><div><b>Loaded 0.5 SOL</b><span>one plain transfer</span></div></div>
+          <div className="pop p2"><i className="pip" /><div><b>Bought $JANE</b><span>signed by the Doe</span></div></div>
+          <div className="pop p3"><i className="pip" /><div><b>Main wallet</b><span><Enc n={10} group={0} /> · untouched</span></div></div>
+          <div className="state-chip"><span>state</span><b><Cipher text="unobserved" hold={3000} delay={1200} /></b></div>
         </div>
       </section>
 
@@ -73,10 +74,22 @@ export default function Home() {
             <button role="tab" className={tab === 'doe' ? 'on' : ''} onClick={() => setTab('doe')}>Launched with Doe {feed ? `(${feed.launched.length})` : ''}</button>
           </div>
         </div>
+        {!!feed?.fresh.length && tab === 'fresh' && (
+          <div className="feat">
+            {feed.fresh.slice(0, 4).map((c, i) => (
+              <Tilt as={Link} to={`/coin/${c.mint}`} className="feat-card" key={c.mint} style={{ animationDelay: `${i * 70}ms` }}>
+                <div className="feat-img"><Thumb src={c.image} name={c.symbol || c.name} /><span className="tag hl">{ago(c.createdAt)}</span></div>
+                <div className="feat-body"><b>{c.name}</b><small>${c.symbol}</small>
+                  <div className="feat-foot"><span>{c.marketCapSol ? compact(c.marketCapSol * feed.solUsd) : 'new'}</span><em>Trade from a Doe →</em></div>
+                </div>
+              </Tilt>
+            ))}
+          </div>
+        )}
         <div className="coins">
           {!feed && <div className="empty">Loading…</div>}
           {feed && !list?.length && <div className="empty">{tab === 'fresh' ? 'Waiting for the next coin on Pump.fun…' : <>Nothing launched from a Doe yet. <Link to="/launch">Be the first</Link>.</>}</div>}
-          {list?.slice(0, 14).map((c) => (
+          {(tab === 'fresh' ? list?.slice(4, 14) : list?.slice(0, 14))?.map((c) => (
             <Link to={`/coin/${c.mint}`} className="coin-row" key={c.mint}>
               <Thumb src={c.image} name={c.symbol || c.name} />
               <div style={{ minWidth: 0 }}><b>{c.name}</b><small>${c.symbol} · {short(c.mint)}</small></div>
@@ -91,10 +104,10 @@ export default function Home() {
       <Reveal as="section" className="sec">
         <div className="sec-head"><div><span className="label">// 03 · the fine print</span><h2>What it does, <mark>and does not</mark></h2><p>Doe is a safety tool. It is plain about its limits.</p></div></div>
         <div className="two">
-          <div className="card fact"><b>It keeps your main wallet out of it</b><p>Your main wallet never signs a trade or an approval, so a bad coin or a fake site has nothing to reach. Only what you loaded into the Doe is ever exposed.</p></div>
-          <div className="card fact"><b>It keeps you off the coin's record</b><p>The launch or trade is recorded under the Doe's address. Anyone looking at the coin sees the disposable wallet, not yours.</p></div>
-          <div className="card fact no"><b>It does not make you anonymous</b><p>The SOL you send to a Doe is a public transfer. Anyone who looks at the Doe can see which wallet loaded it.</p></div>
-          <div className="card fact no"><b>It does not guard the Doe itself</b><p>The key sits in this browser. If this device is compromised, what is in the Doe can be taken. Keep small amounts in it and back it up.</p></div>
+          <Tilt className="card fact pop-in" max={5}><b>It keeps your main wallet out of it</b><p>Your main wallet never signs a trade or an approval, so a bad coin or a fake site has nothing to reach. Only what you loaded into the Doe is ever exposed.</p></Tilt>
+          <Tilt className="card fact pop-in" max={5}><b>It keeps you off the coin's record</b><p>The launch or trade is recorded under the Doe's address. Anyone looking at the coin sees the disposable wallet, not yours.</p></Tilt>
+          <Tilt className="card fact no pop-in" max={5}><b>It does not make you anonymous</b><p>The SOL you send to a Doe is a public transfer. Anyone who looks at the Doe can see which wallet loaded it.</p></Tilt>
+          <Tilt className="card fact no pop-in" max={5}><b>It does not guard the Doe itself</b><p>The key sits in this browser. If this device is compromised, what is in the Doe can be taken. Keep small amounts in it and back it up.</p></Tilt>
         </div>
         <p className="small muted" style={{ marginTop: 14 }}>Doe takes {cfg ? (cfg.feeBps / 100).toFixed(1) : '0.2'}% of each trade, paid from the disposable wallet. Pump.fun's own fees apply as usual.</p>
       </Reveal>

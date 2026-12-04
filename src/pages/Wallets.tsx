@@ -5,10 +5,11 @@ import { useWalletModal } from '@solana/wallet-adapter-react-ui';
 import { api, ago, qty, short, sol, solscan, usd, signAndSend } from '../api';
 import * as D from '../disposable';
 import type { Doe, Balances } from '../disposable';
-import { Cipher, Copy, DoeSetup, Num, Out, Thumb, useDoes } from '../ui';
+import { Cipher, Copy, DoeCard, DoeSetup, Num, Out, Thumb, useDoes, useToast } from '../ui';
 
-function DoeCard({ d, main, needMain }: { d: Doe; main: string | null; needMain: () => void }) {
+function DoePanel({ d, main, needMain }: { d: Doe; main: string | null; needMain: () => void }) {
   const { signTransaction } = useWallet();
+  const toast = useToast();
   const [bal, setBal] = useState<Balances | null>(null);
   const [busy, setBusy] = useState('');
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
@@ -21,7 +22,7 @@ function DoeCard({ d, main, needMain }: { d: Doe; main: string | null; needMain:
   async function run(label: string, fn: () => Promise<void>, done: string) {
     if (!main) return needMain();
     setBusy(label); setMsg(null);
-    try { await fn(); setMsg({ ok: true, text: done }); } catch (e: any) { setMsg({ ok: false, text: e.message }); } finally { setBusy(''); load(); }
+    try { await fn(); setMsg({ ok: true, text: done }); toast({ kind: 'ok', title: d.label, body: done }); } catch (e: any) { setMsg({ ok: false, text: e.message }); toast({ kind: 'bad', title: d.label, body: e.message }); } finally { setBusy(''); load(); }
   }
   const everything = () => run('all', async () => {
     const b = await D.balances(d.address);
@@ -39,6 +40,7 @@ function DoeCard({ d, main, needMain }: { d: Doe; main: string | null; needMain:
 
   return (
     <div className="card dw">
+      <div className="dw-card"><DoeCard label={d.label} address={d.address} sol={bal?.sol ?? null} ghost={false} /></div>
       <div className="dw-top">
         <div><b>{d.label}</b><code title={d.address}>{short(d.address, 7)}</code></div>
         <span className={d.backedUp ? 'tag ok' : 'tag warn'}>{d.backedUp ? 'Backed up' : 'Not backed up'}</span>
@@ -112,7 +114,7 @@ export default function Wallets() {
       {msg && <p className="msg ok" style={{ margin: '0 0 14px' }}>{msg}</p>}
 
       {all.length ? (
-        <div className="two">{all.map((d) => <DoeCard key={d.address} d={d} main={main} needMain={() => setVisible(true)} />)}</div>
+        <div className="two">{all.map((d) => <DoePanel key={d.address} d={d} main={main} needMain={() => setVisible(true)} />)}</div>
       ) : (
         <div className="card" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 20, flexWrap: 'wrap' }}>
           <div><h3>No Does in this browser</h3><p className="muted" style={{ marginTop: 8 }}>A Doe is a throwaway wallet that launches and trades for you. Make one here, or when you first buy or launch.</p></div>

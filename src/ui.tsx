@@ -126,6 +126,7 @@ export function useActiveDoe() {
 
 /** Create → back up → ready. Backing up is required before a Doe can be used. */
 export function DoeSetup({ existing, close, onReady }: { existing?: Doe | null; close: () => void; onReady?: (d: Doe) => void }) {
+  const toast = useToast();
   const [d, setD] = useState<Doe | null>(existing || null);
   const [phase, setPhase] = useState<'intro' | 'backup' | 'ready'>(existing ? 'backup' : 'intro');
   const [saved, setSaved] = useState(false);
@@ -162,7 +163,7 @@ export function DoeSetup({ existing, close, onReady }: { existing?: Doe | null; 
           <div style={{ marginTop: 12 }}><button className="link" onClick={() => { setShow((s) => !s); setSaved(true); }}>{show ? 'Hide private key' : 'Or show the private key to copy'}</button></div>
           {show && <code className="key">{D.privateKey(d)}</code>}
           <label className="check"><input type="checkbox" checked={agree} onChange={(e) => setAgree(e.target.checked)} /><span>I saved it somewhere safe. I understand nobody can recover it for me.</span></label>
-          <button className="btn primary full" disabled={!saved || !agree} onClick={() => { D.markBackedUp(d.address); setPhase('ready'); }}>Continue</button>
+          <button className="btn primary full" disabled={!saved || !agree} onClick={() => { D.markBackedUp(d.address); setPhase('ready'); toast({ kind: 'ok', title: `${d.label} is ready`, body: 'Backed up and good to use' }); }}>Continue</button>
         </>)}
         {phase === 'ready' && d && (<>
           <h3>{d.label} is ready</h3>
@@ -316,5 +317,99 @@ export function Relay({ stage = 0, compact = false, doeLabel = 'Doe' }: { stage?
       <div className={`r-node ${s >= 3 ? 'lit' : ''}`}><span className="r-k">Pump.fun</span><b>the coin</b><em>never meets your wallet</em></div>
       <div className="r-wall"><span>your main wallet stays behind this line</span></div>
     </div>
+  );
+}
+
+/* ── depth: tilt, the floating card, the field, toasts ── */
+/** Tilts its child toward the pointer in 3D and tracks the pointer for a moving sheen. */
+export function Tilt({ children, className = '', max = 9, as: Tag = 'div', ...rest }: { children: React.ReactNode; className?: string; max?: number; as?: any; [k: string]: any }) {
+  const ref = useRef<HTMLElement>(null);
+  const move = (e: React.PointerEvent) => {
+    const el = ref.current; if (!el || still() || e.pointerType === 'touch') return;
+    const r = el.getBoundingClientRect(), x = (e.clientX - r.left) / r.width, y = (e.clientY - r.top) / r.height;
+    el.style.setProperty('--ry', `${(x - 0.5) * 2 * max}deg`); el.style.setProperty('--rx', `${(0.5 - y) * 2 * max}deg`);
+    el.style.setProperty('--px', `${x * 100}%`); el.style.setProperty('--py', `${y * 100}%`);
+  };
+  const leave = () => { const el = ref.current; if (!el) return; el.style.setProperty('--ry', '0deg'); el.style.setProperty('--rx', '0deg'); };
+  return <Tag ref={ref} className={`tilt ${className}`} onPointerMove={move} onPointerLeave={leave} {...rest}>{children}</Tag>;
+}
+
+/** The disposable card: a Doe drawn as a payment card that floats, tilts and ghosts between two states. */
+export function DoeCard({ label = 'Doe 01', address, sol: bal, big = false, ghost = true }: { label?: string; address?: string | null; sol?: number | null; big?: boolean; ghost?: boolean }) {
+  const a = address || '';
+  return (
+    <Tilt className={`dcard-wrap ${big ? 'big' : ''}`} max={big ? 14 : 10}>
+      {ghost && <div className="dcard ghost" aria-hidden="true" />}
+      <div className="dcard">
+        <div className="dcard-holo" />
+        <div className="dcard-top"><span className="dcard-chip"><i /><i /><i /></span><span className="dcard-brand"><i />DOE</span></div>
+        <div className="dcard-num">{a ? <>{a.slice(0, 4)} <Enc n={4} group={0} /> <Enc n={4} group={0} /> {a.slice(-4)}</> : <><Enc n={4} group={0} /> <Enc n={4} group={0} /> <Enc n={4} group={0} /> <Enc n={4} group={0} /></>}</div>
+        <div className="dcard-row">
+          <div><span>Holder</span><b>{label}</b></div>
+          <div><span>Loaded</span><b>{bal === undefined || bal === null ? 'on demand' : `${bal.toFixed(3)} SOL`}</b></div>
+          <div><span>Valid</span><b>until binned</b></div>
+        </div>
+      </div>
+    </Tilt>
+  );
+}
+
+/** A lattice of points lit by two drifting waves that interfere: the "quantum" backdrop of the hero. */
+export function WaveField() {
+  const ref = useRef<HTMLCanvasElement>(null);
+  useEffect(() => {
+    const c = ref.current; if (!c) return;
+    const ctx = c.getContext('2d'); if (!ctx) return;
+    let raf = 0, w = 0, h = 0, on = true;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const size = () => { const r = c.getBoundingClientRect(); w = r.width; h = r.height; c.width = w * dpr; c.height = h * dpr; ctx.setTransform(dpr, 0, 0, dpr, 0, 0); };
+    size(); const ro = new ResizeObserver(size); ro.observe(c);
+    const io = new IntersectionObserver(([e]) => { on = e.isIntersecting; }); io.observe(c);
+    const draw = (t: number) => {
+      raf = requestAnimationFrame(draw);
+      if (!on || document.hidden) return;
+      ctx.clearRect(0, 0, w, h);
+      const gap = 26, T = t / 1000;
+      const ax = w * (0.68 + 0.08 * Math.sin(T * 0.21)), ay = h * (0.42 + 0.1 * Math.cos(T * 0.17));
+      const bx = w * (0.3 + 0.1 * Math.cos(T * 0.13)), by = h * (0.7 + 0.08 * Math.sin(T * 0.19));
+      for (let y = gap / 2; y < h; y += gap) for (let x = gap / 2; x < w; x += gap) {
+        const d1 = Math.hypot(x - ax, y - ay), d2 = Math.hypot(x - bx, y - by);
+        const v = (Math.sin(d1 / 34 - T * 1.5) + Math.sin(d2 / 34 - T * 1.2)) / 2; // two waves, summed
+        const k = Math.max(0, v);
+        const fade = Math.max(0, 1 - Math.min(d1, d2) / (w * 0.62));
+        const r = 0.7 + k * 1.9;
+        ctx.fillStyle = `rgba(157,255,200,${(0.05 + k * 0.5) * fade})`;
+        ctx.beginPath(); ctx.arc(x, y - k * 3, r, 0, 6.283); ctx.fill();
+      }
+    };
+    if (still()) draw(0), cancelAnimationFrame(raf); else raf = requestAnimationFrame(draw);
+    return () => { cancelAnimationFrame(raf); ro.disconnect(); io.disconnect(); };
+  }, []);
+  return <canvas ref={ref} className="wavefield" aria-hidden="true" />;
+}
+
+/* toasts: small cards that pop up for things that really happened */
+type Toast = { id: number; kind: 'ok' | 'bad' | 'info'; title: string; body?: string };
+const ToastCtx = React.createContext<(t: Omit<Toast, 'id'>) => void>(() => {});
+export const useToast = () => useContext(ToastCtx);
+export function ToastProvider({ children }: { children: React.ReactNode }) {
+  const [list, setList] = useState<Toast[]>([]);
+  const push = useCallback((t: Omit<Toast, 'id'>) => {
+    const id = Date.now() + Math.random();
+    setList((l) => [...l.slice(-3), { ...t, id }]);
+    window.setTimeout(() => setList((l) => l.filter((x) => x.id !== id)), 5200);
+  }, []);
+  return (
+    <ToastCtx.Provider value={push}>
+      {children}
+      {createPortal(
+        <div className="toasts" aria-live="polite">
+          {list.map((t) => (
+            <div key={t.id} className={`toast ${t.kind}`} onClick={() => setList((l) => l.filter((x) => x.id !== t.id))}>
+              <i className="toast-mark" /><div><b>{t.title}</b>{t.body && <span>{t.body}</span>}</div><i className="toast-bar" />
+            </div>
+          ))}
+        </div>, document.body)}
+    </ToastCtx.Provider>
   );
 }

@@ -9,7 +9,7 @@ import { createRoot } from 'react-dom/client';
 import { BrowserRouter, Routes, Route, NavLink, Link, useLocation } from 'react-router-dom';
 import { ConnectionProvider, WalletProvider } from '@solana/wallet-adapter-react';
 import { api, type Config } from './api';
-import { ConnectProvider, ConnectButton, CipherField, Enc, useSpotlight } from './ui';
+import { ConnectProvider, ConnectButton, CipherField, Enc, useSpotlight, ToastProvider } from './ui';
 import { compact, type FeedCoin } from './api';
 import Home from './pages/Home';
 import Coin from './pages/Coin';
@@ -79,7 +79,7 @@ const wallets: never[] = []; // Phantom, Solflare, Backpack and the rest registe
 createRoot(document.getElementById('root')!).render(
   <ConnectionProvider endpoint="https://api.mainnet-beta.solana.com">
     <WalletProvider wallets={wallets} autoConnect>
-      <ConnectProvider><BrowserRouter><Shell /></BrowserRouter></ConnectProvider>
+      <ConnectProvider><ToastProvider><BrowserRouter><Shell /></BrowserRouter></ToastProvider></ConnectProvider>
     </WalletProvider>
   </ConnectionProvider>,
 );

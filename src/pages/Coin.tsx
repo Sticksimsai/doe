@@ -5,7 +5,7 @@ import { useWalletModal } from '@solana/wallet-adapter-react-ui';
 import { api, compact, price, qty, short, sol, solscan, usd, signAndSend, type CoinInfo } from '../api';
 import * as D from '../disposable';
 import type { Balances } from '../disposable';
-import { Cipher, Copy, DoeSetup, Num, Out, Relay, Thumb, ensureFunded, useActiveDoe } from '../ui';
+import { Cipher, Copy, DoeSetup, Num, Out, Relay, Thumb, ensureFunded, useActiveDoe, useToast } from '../ui';
 import { useConfig } from '../main';
 
 const BUFFER = 0.01; // SOL kept aside for the coin's token account and network fees
@@ -13,6 +13,7 @@ const BUFFER = 0.01; // SOL kept aside for the coin's token account and network 
 export default function Coin() {
   const { mint = '' } = useParams();
   const cfg = useConfig();
+  const toast = useToast();
   const { publicKey, signTransaction } = useWallet();
   const { setVisible } = useWalletModal();
   const { all, doe, pick } = useActiveDoe();
@@ -50,6 +51,7 @@ export default function Coin() {
         const r = await signAndSend(b.txs, D.signer(doe!), { kind: 'trade', mint });
         await D.payFee(doe!, r.signature);
         setMsg({ ok: true, text: `Bought $${coin?.symbol || 'coin'}. It is held by ${doe!.label}.` }); setAmount('');
+        toast({ kind: 'ok', title: `Bought $${coin?.symbol || 'coin'}`, body: `${a} SOL, signed by ${doe!.label}` });
       } else {
         if (!(held > 0)) throw new Error('This disposable wallet does not hold any of this coin.');
         setStep('Checking the disposable wallet');
@@ -59,8 +61,9 @@ export default function Coin() {
         const r = await signAndSend(b.txs, D.signer(doe!), { kind: 'trade', mint });
         await D.payFee(doe!, r.signature);
         setMsg({ ok: true, text: `Sold ${pct}% of your $${coin?.symbol || 'coin'}. The SOL is in ${doe!.label}.` });
+        toast({ kind: 'ok', title: `Sold ${pct}% of $${coin?.symbol || 'coin'}`, body: `The SOL is in ${doe!.label}` });
       }
-    } catch (e: any) { setMsg({ ok: false, text: e.message }); }
+    } catch (e: any) { setMsg({ ok: false, text: e.message }); toast({ kind: 'bad', title: 'Trade not made', body: e.message }); }
     finally { setBusy(false); setStep(''); loadBal(); load(); }
   }
 
