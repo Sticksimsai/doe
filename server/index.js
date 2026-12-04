@@ -315,12 +315,14 @@ async function pumpportal(body) {
   throw httpErr(502, `Pump.fun would not build that transaction: ${last}`);
 }
 // ── Swaps between SOL and whatever a coin is paired with, through Jupiter ───────────────
-const JUP = ['https://lite-api.jup.ag/swap/v1', 'https://api.jup.ag/swap/v1'];
+const JUP_API_KEY = process.env.JUP_API_KEY || '';
+const JUP = JUP_API_KEY ? ['https://api.jup.ag/swap/v1'] : ['https://lite-api.jup.ag/swap/v1'];
+const jupHead = () => ({ accept: 'application/json', ...(JUP_API_KEY ? { 'x-api-key': JUP_API_KEY } : {}) });
 async function jupQuote(inputMint, outputMint, amount, slippageBps = 300) {
   let last;
   for (const base of JUP) {
     try {
-      const q = await getJson(`${base}/quote?inputMint=${inputMint}&outputMint=${outputMint}&amount=${amount}&slippageBps=${slippageBps}&restrictIntermediateTokens=true`, 9000);
+      const q = await getJson(`${base}/quote?inputMint=${inputMint}&outputMint=${outputMint}&amount=${amount}&slippageBps=${slippageBps}&restrictIntermediateTokens=true`, 9000, { headers: jupHead() });
       if (q?.outAmount) return { base, q };
       last = new Error(q?.error || 'no route');
     } catch (e) { last = e; }
@@ -329,11 +331,33 @@ async function jupQuote(inputMint, outputMint, amount, slippageBps = 300) {
 }
 async function jupSwap(owner, inputMint, outputMint, amount, slippageBps) {
   const { base, q } = await jupQuote(inputMint, outputMint, amount, slippageBps);
-  const r = await getJson(`${base}/swap`, 12_000, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json' },
+  const r = await getJson(`${base}/swap`, 12_000, { method: 'POST', headers: { 'content-type': 'application/json', ...jupHead() },
     body: JSON.stringify({ quoteResponse: q, userPublicKey: owner.toBase58(), wrapAndUnwrapSol: true, dynamicComputeUnitLimit: true, prioritizationFeeLamports: 300_000 }) });
   if (!r?.swapTransaction) throw new Error(r?.error || 'no swap transaction');
   VersionedTransaction.deserialize(Buffer.from(r.swapTransaction, 'base64'));
   return { tx: r.swapTransaction, out: String(q.outAmount), min: String(q.otherAmountThreshold || q.outAmount) };
+}
+const RAY = 'https://transaction-v1.raydium.io';
+async function raySwap(owner, inputMint, outputMint, amount, slippageBps) {
+  const q = await getJson(`${RAY}/compute/swap-base-in?inputMint=${inputMint}&outputMint=${outputMint}&amount=${amount}&slippageBps=${slippageBps}&txVersion=V0`, 9000);
+  if (!q?.success || !q.data?.outputAmount) throw new Error(q?.msg || 'no Raydium route');
+  const inSol = inputMint === WSOL, outSol = outputMint === WSOL;
+  const acct = async (m) => { const mint = new PublicKey(m); return getAssociatedTokenAddressSync(mint, owner, true, await tokenProgramOf(mint)).toBase58(); };
+  const r = await getJson(`${RAY}/transaction/swap-base-in`, 12_000, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json' },
+    body: JSON.stringify({ computeUnitPriceMicroLamports: '300000', swapResponse: q, txVersion: 'V0', wallet: owner.toBase58(), wrapSol: inSol, unwrapSol: outSol, ...(inSol ? {} : { inputAccount: await acct(inputMint) }), ...(outSol ? {} : { outputAccount: await acct(outputMint) }) }) });
+  const txs = (r?.data || []).map((d) => d.transaction).filter(Boolean);
+  if (!r?.success || !txs.length) throw new Error(r?.msg || 'no Raydium transaction');
+  txs.forEach((t) => VersionedTransaction.deserialize(Buffer.from(t, 'base64')));
+  return { txs, out: String(q.data.outputAmount), min: String(q.data.otherAmountThreshold || q.data.outputAmount) };
+}
+// Jupiter first (it needs a key from a server), Raydium otherwise.
+async function swapAny(owner, inputMint, outputMint, amount, slippageBps) {
+  const errs = [];
+  if (JUP_API_KEY) { try { const j = await jupSwap(owner, inputMint, outputMint, amount, slippageBps); return { txs: [j.tx], out: j.out, min: j.min }; } catch (e) { errs.push('jupiter: ' + (e?.message || e)); } }
+  try { return await raySwap(owner, inputMint, outputMint, amount, slippageBps); } catch (e) { errs.push('raydium: ' + (e?.message || e)); }
+  if (!JUP_API_KEY) { try { const j = await jupSwap(owner, inputMint, outputMint, amount, slippageBps); return { txs: [j.tx], out: j.out, min: j.min }; } catch (e) { errs.push('jupiter: ' + (e?.message || e)); } }
+  console.error('swap', inputMint, outputMint, errs.join(' ; '));
+  throw httpErr(502, 'The swap between SOL and the pairing token could not be built right now. Try again in a moment.');
 }
 const progCache = new Map();
 async function tokenProgramOf(mint) {
@@ -607,8 +631,10 @@ app.get('/api/diag/create', diag(async (q) => {
     const [global, feeConfig, quoteControl] = await Promise.all([pumpSdk.fetchGlobal(), pumpSdk.fetchFeeConfig(), pumpSdk.fetchQuoteControl()]);
     const quoteAmount = new P.BN(String(q.buy));
     const amount = P.getBuyTokenAmountFromSolAmount({ global, feeConfig, mintSupply: null, bondingCurve: null, amount: quoteAmount, quoteMint: P.isSol(quote) ? P.SOL_MINT : r.mint, quoteControl, ...(r.pumpQuote ? { pumpQuote: r.pumpQuote.curve } : {}) });
-    ixs = await P.PUMP_SDK.createV2AndBuyV2Instructions({ ...base, global, amount, quoteAmount, slippage: 10 });
+    ixs = q.v1 ? await P.PUMP_SDK.createV2AndBuyInstructions({ ...base, global, amount, solAmount: quoteAmount }) : await P.PUMP_SDK.createV2AndBuyV2Instructions({ ...base, global, amount, quoteAmount, slippage: 10 });
   } else ixs = [await P.PUMP_SDK.createV2Instruction(base)];
+  let size = null; try { size = Buffer.from(await P.unsigned(connection, payer, ixs), 'base64').length; } catch (e) { size = String(e?.message || e).slice(0, 80); }
+  if (typeof size !== 'number' || size > 1232) return { size, ixs: ixs.length, accounts: ixs.map((i) => i.keys.length) };
   const sim = await P.simulate(connection, payer, [ComputeBudgetProgram.setComputeUnitLimit({ units: 600_000 }), ...ixs]);
   return { source: r.source, decimals: r.decimals, program: r.quoteTokenProgram.toBase58(), ixs: ixs.length, ...sim };
 }));
@@ -616,6 +642,12 @@ app.get('/api/diag/jup', diag(async (q) => {
   const sw = await jupSwap(new PublicKey(q.payer), q.in || WSOL, q.out, String(q.amount || 10000000), 300);
   const sim = await connection.simulateTransaction(VersionedTransaction.deserialize(Buffer.from(sw.tx, 'base64')), { sigVerify: false, replaceRecentBlockhash: true });
   return { out: sw.out, min: sw.min, err: sim.value.err, logs: (sim.value.logs || []).slice(-4) };
+}));
+app.get('/api/diag/ray', diag(async (q) => {
+  const sw = await raySwap(new PublicKey(q.payer), q.in || WSOL, q.out, String(q.amount || 10000000), 300);
+  const sims = [];
+  for (const t of sw.txs) { const r = await connection.simulateTransaction(VersionedTransaction.deserialize(Buffer.from(t, 'base64')), { sigVerify: false, replaceRecentBlockhash: true }); sims.push({ err: r.value.err, logs: (r.value.logs || []).slice(-3) }); }
+  return { out: sw.out, min: sw.min, n: sw.txs.length, sims };
 }));
 app.get('/api/diag/portal', diag(async (q) => {
   const r = await fetch(PUMPPORTAL, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ publicKey: q.payer, action: q.side || 'buy', mint: q.mint, amount: q.side === 'sell' ? '100%' : Number(q.sol || 0.01), denominatedInSol: q.side === 'sell' ? 'false' : 'true', slippage: 25, priorityFee: 0.0005, pool: q.pool || 'auto' }) });
