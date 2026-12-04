@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { api, ago, compact, isAddress, short, type FeedCoin } from '../api';
-import { Thumb, useActiveDoe, DoeSetup } from '../ui';
+import { Thumb, useActiveDoe, DoeSetup, Cipher, Enc } from '../ui';
 import { useConfig } from '../main';
 
 type Feed = { solUsd: number; launched: (FeedCoin & { creator: string })[]; fresh: FeedCoin[] };
@@ -28,7 +28,7 @@ export default function Home() {
     <div className="wrap">
       <section className="hero">
         <div>
-          <h1><span className="l">Your wallet</span><span className="l">was <span className="redact" style={{ ['--d' as any]: '.9s' }}>never</span></span><span className="l">here.</span></h1>
+          <h1><span className="l">Your wallet</span><span className="l">was <Cipher text="never" delay={700} hold={2600} /></span><span className="l">here.</span></h1>
           <p className="lede">Doe launches and trades Pump.fun coins through a <b>disposable wallet</b> made in your browser. Your main wallet signs one plain SOL transfer, and nothing else.</p>
           <form className="hero-go" onSubmit={go}>
             <input value={q} onChange={(e) => { setQ(e.target.value); setErr(''); }} placeholder="Paste a coin address or pump.fun link" aria-label="Coin address" />
@@ -42,10 +42,10 @@ export default function Home() {
           </div>
         </div>
         <div className="dossier" aria-hidden="true">
-          <div className="dossier-top"><div><span className="label">Record of trade</span><b>Doe, J.</b></div><span className="tag hl">Disposable</span></div>
+          <div className="dossier-top"><div><span className="label">Record of trade</span><b>Doe, J.</b></div><span className="tag hl">Encrypted view</span></div>
           <dl>
             <div><dt>Buyer on record</dt><dd>{doe ? short(doe.address, 5) : '8pZPu…kcbbx'}</dd></div>
-            <div><dt>Main wallet</dt><dd><span className="bar" style={{ width: 132, height: 15 }}>.</span></dd></div>
+            <div><dt>Main wallet</dt><dd className="hidden"><Enc n={16} /></dd></div>
             <div><dt>Signed by main wallet</dt><dd>1 SOL transfer</dd></div>
             <div><dt>Approvals given to coins</dt><dd>0</dd></div>
             <div><dt>Keys held by Doe</dt><dd>0</dd></div>

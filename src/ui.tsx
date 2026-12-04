@@ -183,3 +183,70 @@ export async function ensureFunded(doe: Doe, needSol: number, main: { publicKey:
   await signAndSend(f.txs, main.sign, { kind: 'fund' });
   return true;
 }
+
+/* ── ciphertext ── */
+const HEX = '0123456789abcdef';
+const GLYPHS = '0123456789abcdef#%&$@*+=/<>';
+const pickOf = (set: string) => set[(Math.random() * set.length) | 0];
+const still = () => typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+
+/** A run of hex that never stops changing: something that stays hidden. */
+export function Enc({ n = 12, dim = false, group = 4 }: { n?: number; dim?: boolean; group?: number }) {
+  const make = () => Array.from({ length: n }, () => pickOf(HEX));
+  const [c, setC] = useState<string[]>(make);
+  useEffect(() => {
+    if (still()) return;
+    const t = setInterval(() => { if (!document.hidden) setC((x) => x.map((ch) => (Math.random() < 0.22 ? pickOf(HEX) : ch))); }, 110);
+    return () => clearInterval(t);
+  }, [n]);
+  const text = c.map((ch, i) => (group && i && i % group === 0 ? ' ' + ch : ch)).join('');
+  return <span className={dim ? 'enc dim' : 'enc'} aria-hidden="true">{text}</span>;
+}
+
+/** A word that decrypts into place, holds, then encrypts again. `once` stops after the first reveal. */
+export function Cipher({ text, delay = 0, hold = 3600, once = false }: { text: string; delay?: number; hold?: number; once?: boolean }) {
+  const n = text.length;
+  const [open, setOpen] = useState<boolean[]>(() => Array(n).fill(false));
+  const [chars, setChars] = useState<string[]>(() => Array.from({ length: n }, () => pickOf(GLYPHS)));
+  useEffect(() => {
+    setOpen(Array(n).fill(false));
+    if (still()) { setOpen(Array(n).fill(true)); return; }
+    const per = Math.min(110, 700 / Math.max(1, n));
+    const IN = 220 + n * per, OUT = n * 60 + 900, LOOP = IN + hold + OUT;
+    const t0 = performance.now() + delay; let last = '';
+    const id = window.setInterval(() => {
+      if (document.hidden) return;
+      const t = performance.now() - t0;
+      if (t < 0) { setChars((c) => c.map((x) => (Math.random() < 0.5 ? pickOf(GLYPHS) : x))); return; }
+      const p = once ? Math.min(t, IN + 1) : t % LOOP;
+      const next = Array.from({ length: n }, (_, i) => (text[i] === ' ' ? true : p < IN ? p > 220 + i * per : p < IN + hold ? true : p - IN - hold < i * 60));
+      const key = next.join();
+      if (key !== last) { last = key; setOpen(next); }
+      if (next.includes(false)) setChars((c) => c.map((x) => (Math.random() < 0.45 ? pickOf(GLYPHS) : x)));
+      else if (once) window.clearInterval(id);
+    }, 55);
+    return () => window.clearInterval(id);
+  }, [text, delay, hold, once]);
+  return (
+    <span className="cipher" aria-label={text}>
+      {text.split('').map((ch, i) => ch === ' ' ? <span key={i}> </span> : (
+        <span key={i} className={open[i] ? 'cl on' : 'cl'} aria-hidden="true"><span className="cl-real">{ch}</span><span className="cl-code">{chars[i]}</span></span>
+      ))}
+    </span>
+  );
+}
+
+/** Faint field of shifting hex behind every page. */
+export function CipherField() {
+  const COLS = 170, ROWS = 46;
+  const [rows, setRows] = useState<string[]>(() => Array.from({ length: ROWS }, () => Array.from({ length: COLS }, () => pickOf(HEX)).join('')));
+  useEffect(() => {
+    if (still()) return;
+    const t = setInterval(() => {
+      if (document.hidden) return;
+      setRows((r) => { const next = r.slice(); for (let k = 0; k < 5; k++) { const y = (Math.random() * ROWS) | 0, x = (Math.random() * (COLS - 8)) | 0; next[y] = next[y].slice(0, x) + Array.from({ length: 8 }, () => pickOf(HEX)).join('') + next[y].slice(x + 8); } return next; });
+    }, 160);
+    return () => clearInterval(t);
+  }, []);
+  return <div className="field-bg" aria-hidden="true"><pre>{rows.join('\n')}</pre></div>;
+}

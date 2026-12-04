@@ -5,7 +5,7 @@ import { useWallet } from '@solana/wallet-adapter-react';
 import { useWalletModal } from '@solana/wallet-adapter-react-ui';
 import { api, short, sol, signAndSend, usd } from '../api';
 import * as D from '../disposable';
-import { DoeSetup, Thumb, ensureFunded, useActiveDoe } from '../ui';
+import { Cipher, DoeSetup, Enc, Thumb, ensureFunded, useActiveDoe } from '../ui';
 import { useConfig } from '../main';
 
 const LAUNCH_COST = 0.035; // SOL set aside for Pump.fun's creation cost, accounts and network fees
@@ -62,7 +62,7 @@ export default function Launch() {
   return (
     <div className="wrap page">
       <div className="page-head">
-        <div><span className="label">New file</span><h1>Launch a coin</h1><p>A real Pump.fun coin, created by a disposable wallet. The creator on record is the Doe, not you.</p></div>
+        <div><span className="label">New file</span><h1><Cipher text="Launch a coin" once /></h1><p>A real Pump.fun coin, created by a disposable wallet. The creator on record is the Doe, not you.</p></div>
       </div>
       <div className="launch-grid">
         <div className="form">
@@ -108,7 +108,7 @@ export default function Launch() {
           </div>
           <div className="kv">
             <div><span>Creator on record</span><b>{doe ? `${doe.label} · ${short(doe.address)}` : 'a new Doe'}</b></div>
-            <div><span>Your main wallet</span><b><span className="bar" style={{ width: 96, height: 13 }}>.</span></b></div>
+            <div><span>Your main wallet</span><b><Enc n={12} /></b></div>
             <div><span>Venue</span><b>Pump.fun</b></div>
             <div><span>First buy</span><b>{dev ? `${sol(dev)} SOL` : 'none'}</b></div>
             <div><span>The Doe needs</span><b>{sol(need)} SOL{cfg?.solUsd ? ` · ${usd(need * cfg.solUsd)}` : ''}</b></div>

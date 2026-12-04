@@ -1,5 +1,6 @@
 import { Link } from 'react-router-dom';
 import { useConfig } from '../main';
+import { Cipher } from '../ui';
 
 const S: [string, string][] = [['what', 'What Doe is'], ['buy', 'Buying and selling'], ['launch', 'Launching'], ['keys', 'Keys and backups'], ['fees', 'Fees'], ['privacy', 'Privacy, plainly'], ['limits', 'Limits']];
 
@@ -8,7 +9,7 @@ export default function Docs() {
   const fee = cfg ? (cfg.feeBps / 100).toFixed(1) : '0.2';
   return (
     <div className="wrap page">
-      <div className="page-head"><div><span className="label">The manual</span><h1>How it works</h1><p>Everything Doe does, in plain words, including what it cannot do.</p></div></div>
+      <div className="page-head"><div><span className="label">The manual</span><h1><Cipher text="How it works" once /></h1><p>Everything Doe does, in plain words, including what it cannot do.</p></div></div>
       <div className="docs">
         <aside>{S.map(([id, t]) => <a key={id} href={`#${id}`}>{t}</a>)}</aside>
         <div>

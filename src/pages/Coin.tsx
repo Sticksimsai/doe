@@ -5,7 +5,7 @@ import { useWalletModal } from '@solana/wallet-adapter-react-ui';
 import { api, compact, price, qty, short, sol, solscan, usd, signAndSend, type CoinInfo } from '../api';
 import * as D from '../disposable';
 import type { Balances } from '../disposable';
-import { Copy, DoeSetup, Out, Thumb, ensureFunded, useActiveDoe } from '../ui';
+import { Cipher, Copy, DoeSetup, Out, Thumb, ensureFunded, useActiveDoe } from '../ui';
 import { useConfig } from '../main';
 
 const BUFFER = 0.01; // SOL kept aside for the coin's token account and network fees
@@ -75,7 +75,7 @@ export default function Coin() {
           <div className="coin-head">
             <Thumb src={coin.image} name={coin.symbol || coin.name} />
             <div style={{ minWidth: 0 }}>
-              <h1>{coin.name}</h1>
+              <h1><Cipher text={coin.name} once /></h1>
               <div className="sub">
                 <span>${coin.symbol}</span>
                 <span className={coin.onCurve ? 'tag hl' : 'tag'}>{coin.onCurve ? 'On the Pump.fun curve' : coin.graduated ? 'Graduated' : coin.dex || 'Listed'}</span>

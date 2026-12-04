@@ -9,7 +9,7 @@ import { createRoot } from 'react-dom/client';
 import { BrowserRouter, Routes, Route, NavLink, Link, useLocation } from 'react-router-dom';
 import { ConnectionProvider, WalletProvider } from '@solana/wallet-adapter-react';
 import { api, type Config } from './api';
-import { ConnectProvider, ConnectButton } from './ui';
+import { ConnectProvider, ConnectButton, CipherField, Enc } from './ui';
 import Home from './pages/Home';
 import Coin from './pages/Coin';
 import Launch from './pages/Launch';
@@ -27,6 +27,7 @@ function Shell() {
   useEffect(() => { window.scrollTo(0, 0); }, [pathname]);
   return (
     <Cfg.Provider value={cfg}>
+      <CipherField />
       <header className="nav">
         <div className="wrap">
           <Logo />
@@ -41,7 +42,7 @@ function Shell() {
       </header>
       <div className="file-strip"><div className="wrap">
         <span>File <b>Nº {String(cfg?.launches ?? 0).padStart(4, '0')}</b></span>
-        <span className="hide-s">Subject <b>unknown</b></span>
+        <span className="hide-s">Subject <Enc n={8} group={0} /></span>
         <span className="hide-s">Venue <b>Pump.fun · Solana</b></span>
         <span className="push">SOL <b>{cfg?.solUsd ? '$' + cfg.solUsd.toFixed(2) : '…'}</b></span>
         <span>Doe fee <b>{cfg ? (cfg.feeBps / 100).toFixed(1) + '%' : '…'}</b></span>

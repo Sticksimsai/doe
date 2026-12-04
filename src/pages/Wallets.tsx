@@ -5,7 +5,7 @@ import { useWalletModal } from '@solana/wallet-adapter-react-ui';
 import { api, ago, qty, short, sol, solscan, usd, signAndSend } from '../api';
 import * as D from '../disposable';
 import type { Doe, Balances } from '../disposable';
-import { Copy, DoeSetup, Out, Thumb, useDoes } from '../ui';
+import { Cipher, Copy, DoeSetup, Out, Thumb, useDoes } from '../ui';
 
 function DoeCard({ d, main, needMain }: { d: Doe; main: string | null; needMain: () => void }) {
   const { signTransaction } = useWallet();
@@ -95,7 +95,7 @@ export default function Wallets() {
   return (
     <div className="wrap page">
       <div className="page-head">
-        <div><span className="label">Disposable wallets</span><h1>My Does</h1><p>{main ? <>Withdrawals go to your connected wallet, <span className="mono">{short(main)}</span>.</> : 'Connect your main wallet to load a Doe or withdraw from one.'}</p></div>
+        <div><span className="label">Disposable wallets</span><h1><Cipher text="My Does" once /></h1><p>{main ? <>Withdrawals go to your connected wallet, <span className="mono">{short(main)}</span>.</> : 'Connect your main wallet to load a Doe or withdraw from one.'}</p></div>
         <div className="row" style={{ flexWrap: 'wrap', gap: 16 }}>
           <button className="link" onClick={() => file.current?.click()}>Restore from backup</button>
           <button className="link" onClick={() => setPaste(paste === null ? '' : null)}>Paste a private key</button>
