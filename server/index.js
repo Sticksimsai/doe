@@ -151,9 +151,11 @@ async function readCurveTrades(mint) {
       const keys = [...tx.transaction.message.staticAccountKeys, ...(tx.meta.loadedAddresses?.writable || []), ...(tx.meta.loadedAddresses?.readonly || [])].map((a) => a.toBase58());
       const idx = keys.indexOf(curve); if (idx < 0) return;
       const dSol = (tx.meta.postBalances[idx] - tx.meta.preBalances[idx]) / 1e9;
-      const amt = (list) => Number((list || []).find((b) => b.mint === mint && b.owner === curve)?.uiTokenAmount?.uiAmountString || 0);
-      const dTok = amt(tx.meta.postTokenBalances) - amt(tx.meta.preTokenBalances);
-      if (!dSol || !dTok || Math.sign(dSol) === Math.sign(dTok)) return; // not a trade: SOL in means tokens out
+      // Tokens that reached or left everyone except the curve. Counting it this way also catches
+      // the launch transaction, where the creator's first buy happens as the curve is opened.
+      const held = (list) => (list || []).filter((b) => b.mint === mint && b.owner !== curve).reduce((n, b) => n + Number(b.uiTokenAmount?.uiAmountString || 0), 0);
+      const dTok = -(held(tx.meta.postTokenBalances) - held(tx.meta.preTokenBalances));
+      if (Math.abs(dSol) < 1e-6 || Math.abs(dTok) < 1e-3 || Math.sign(dSol) === Math.sign(dTok)) return; // not a trade: SOL in means tokens out
       out.push({ t: (tx.blockTime || sigs[i + k].blockTime || 0) * 1000, sol: Math.abs(dSol), tokens: Math.abs(dTok) });
     });
   }
