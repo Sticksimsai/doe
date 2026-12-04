@@ -517,3 +517,25 @@ a.tilt { display: block; text-decoration: none; }
 @keyframes bit { 0%, 100% { opacity: 1; } 30% { opacity: .35; } 55% { opacity: 1; } 70% { opacity: .15; } 85% { opacity: .7; } }
 .dcard-brand { gap: 8px; } .dcard-brand img { display: block; border-radius: 24%; box-shadow: 0 0 0 1px rgba(255,255,255,.16); }
 @media (max-width: 640px) { .logo .mark { width: 28px; height: 28px; } }
+
+/* launch: pairing and rewards */
+.switch { display: flex; gap: 14px; align-items: flex-start; width: 100%; text-align: left; background: transparent; border: 1px solid var(--line-2); padding: 14px; cursor: pointer; transition: border-color .2s, background .2s; }
+.switch.on { border-color: rgba(157,255,200,.5); background: rgba(157,255,200,.05); }
+.switch i { flex: none; width: 40px; height: 22px; border: 1px solid var(--line-2); background: #0a0c0c; position: relative; margin-top: 2px; transition: background .2s, border-color .2s; }
+.switch i::after { content: ''; position: absolute; top: 3px; left: 3px; width: 14px; height: 14px; background: var(--muted); transition: transform .2s var(--ease), background .2s; }
+.switch.on i { background: var(--hl); border-color: var(--hl); } .switch.on i::after { transform: translateX(18px); background: var(--on-hl); }
+.switch b { display: block; font: 500 12px var(--mono); letter-spacing: .1em; text-transform: uppercase; color: var(--ink); }
+.switch small { display: block; margin-top: 4px; font-size: 13px; line-height: 1.5; color: var(--muted); }
+.pairbtn, .pairlist > div button { display: flex; align-items: center; gap: 10px; width: 100%; text-align: left; background: #080a0a; border: 1px solid var(--line-2); padding: 9px 12px; cursor: pointer; min-width: 0; }
+.pairbtn img, .pairbtn .ph, .pairlist img, .pairlist .ph { width: 28px; height: 28px; flex: none; font-size: 14px; object-fit: cover; display: grid; place-items: center; background: #1a2320; color: var(--hl); font-family: var(--display); }
+.pairbtn b, .pairlist b { font: 500 13.5px var(--mono); color: var(--ink); white-space: nowrap; }
+.pairbtn em, .pairlist em { font-style: normal; font-size: 13px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0; }
+.pairbtn u { text-decoration: none; font: 500 10.5px var(--mono); letter-spacing: .12em; text-transform: uppercase; color: var(--hl); }
+.pairbtn:hover { border-color: var(--hl); }
+.pairlist { border: 1px solid var(--line-2); margin-top: 8px; background: #070909; }
+.pairlist > input { width: 100%; background: transparent; border: 0; border-bottom: 1px solid var(--line-2); padding: 11px 12px; color: var(--ink); font: 500 13px var(--mono); outline: none; }
+.pairlist > div { max-height: 264px; overflow-y: auto; }
+.pairlist > div button { border: 0; border-bottom: 1px solid var(--line); background: transparent; }
+.pairlist > div button:hover, .pairlist > div button.on { background: rgba(157,255,200,.07); }
+.locked { display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; border: 1px dashed var(--line-2); padding: 11px 12px; background: #080a0a; }
+.locked b { font: 500 13.5px var(--mono); color: var(--ink); } .locked em { font-style: normal; font: 500 10.5px var(--mono); letter-spacing: .1em; text-transform: uppercase; color: var(--faint); }

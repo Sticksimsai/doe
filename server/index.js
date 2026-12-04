@@ -32,6 +32,7 @@ const SOL_LOW = 0.006 * 1e9;        // below this a disposable wallet is topped 
 const SOL_TOPUP = 0.012 * 1e9;
 
 const connection = new Connection(RPC_URL, 'confirmed');
+const pumpSdk = new P.OnlinePumpSdk(connection);
 fs.mkdirSync(path.join(DATA_DIR, 'media'), { recursive: true });
 const DB_FILE = path.join(DATA_DIR, 'db.json');
 let db = { coins: {}, feesCharged: 0 };
@@ -88,16 +89,50 @@ const tokenMeta = (mint) => metaCache(mint, async () => {
   return null;
 });
 
-// The Pump.fun bonding curve account for a coin: price and how far it is from graduating.
+// What a coin can be paired with: SOL, USDC and the tokens Pump.fun lists, with names and prices from the RPC's asset index.
+const quotesCache = cached(15 * 60_000);
+const quoteList = () => quotesCache('all', async () => {
+  const list = await pumpSdk.fetchSupportedQuoteMints();
+  const ids = list.map((q) => q.mint.toBase58()), info = {};
+  try {
+    const r = await getJson(RPC_URL, 12_000, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'getAssetBatch', params: { ids } }) });
+    for (const a of r?.result || []) if (a?.id) info[a.id] = a;
+  } catch (e) { console.error('quotes meta', e?.message || e); }
+  const rank = (m) => (m === P.PUMP_MINT.toBase58() ? 0 : m === WSOL ? 1 : m === P.USDC_MINT.toBase58() ? 2 : 3);
+  return list.map((q) => {
+    const m = q.mint.toBase58(), a = info[m], ti = a?.token_info || {};
+    const sym = m === WSOL ? 'SOL' : (ti.symbol || a?.content?.metadata?.symbol || '').slice(0, 14);
+    return { mint: m, symbol: sym || m.slice(0, 4), name: m === WSOL ? 'Solana' : (a?.content?.metadata?.name || sym || m.slice(0, 8)).slice(0, 40),
+      image: m === WSOL ? '' : (a?.content?.links?.image || ''), decimals: m === WSOL ? 9 : (ti.decimals ?? null), priceUsd: Number(ti.price_info?.price_per_token) || 0, known: !!sym };
+  }).filter((q) => q.known || rank(q.mint) < 3).sort((x, y) => rank(x.mint) - rank(y.mint) || x.symbol.localeCompare(y.symbol));
+});
+const quoteInfo = async (mint) => {
+  if (mint === WSOL) return { mint, symbol: 'SOL', name: 'Solana', decimals: 9, priceUsd: await solUsd() };
+  const hit = (await quoteList().catch(() => [])).find((q) => q.mint === mint);
+  let priceUsd = hit?.priceUsd || 0, decimals = hit?.decimals;
+  if (!priceUsd) { const d = await dexToken(mint); priceUsd = Number(d?.priceUsd) || 0; }
+  if (decimals === null || decimals === undefined) decimals = (await connection.getTokenSupply(new PublicKey(mint)).catch(() => null))?.value?.decimals ?? 6;
+  return { mint, symbol: hit?.symbol || mint.slice(0, 4), name: hit?.name || '', decimals, priceUsd };
+};
+const dexTokCache = cached(30_000);
+const dexToken = (mint) => dexTokCache(mint, async () => {
+  const d = await getJson(`https://api.dexscreener.com/latest/dex/tokens/${mint}`).catch(() => null);
+  return (d?.pairs || []).filter((p) => p.chainId === 'solana' && p.baseToken?.address === mint).sort((a, b) => (b.liquidity?.usd || 0) - (a.liquidity?.usd || 0))[0] || null;
+});
+
+// The Pump.fun bonding curve account for a coin: what it is paired with, its price and how far it is from graduating.
 const curveOf = (mint) => curveCache(mint, async () => {
   const [pda] = PublicKey.findProgramAddressSync([Buffer.from('bonding-curve'), new PublicKey(mint).toBuffer()], PUMP_PROGRAM);
   const acc = await connection.getAccountInfo(pda);
   if (!acc || acc.data.length < 49) return null;
-  const d = acc.data, u64 = (o) => Number(d.readBigUInt64LE(o));
-  const vTok = u64(8) / 1e6, vSol = u64(16) / 1e9, realTok = u64(24) / 1e6, realSol = u64(32) / 1e9, supply = u64(40) / 1e6;
-  const complete = d[48] === 1;
-  return { priceSol: vTok ? vSol / vTok : 0, supply: supply || 1e9, realSol, complete, progress: complete ? 1 : Math.min(1, Math.max(0, 1 - realTok / 793_100_000)) };
-}).catch(() => null);
+  const c = P.PUMP_SDK.decodeBondingCurveNullable(acc); if (!c) return null;
+  const quote = P.isSol(c.quoteMint) ? WSOL : c.quoteMint.toBase58(), q = await quoteInfo(quote), sol = await solUsd();
+  const vTok = Number(c.virtualTokenReserves) / 1e6, vQuote = Number(c.virtualQuoteReserves) / 10 ** q.decimals, realTok = Number(c.realTokenReserves) / 1e6;
+  const priceQuote = vTok ? vQuote / vTok : 0, priceUsd = priceQuote * q.priceUsd;
+  return { pda: pda.toBase58(), quote, quoteSymbol: q.symbol, quoteDecimals: q.decimals, quoteUsd: q.priceUsd, holderRewards: !!c.isHolderReward, priceQuote, priceUsd,
+    priceSol: quote === WSOL ? priceQuote : (sol ? priceUsd / sol : 0), supply: Number(c.tokenTotalSupply) / 1e6 || 1e9, realUsd: (Number(c.realQuoteReserves) / 10 ** q.decimals) * q.priceUsd,
+    complete: c.complete, progress: c.complete ? 1 : Math.min(1, Math.max(0, 1 - realTok / 793_100_000)) };
+}).catch((e) => { console.error('curve', mint, e?.message || e); return null; });
 
 const coinInfo = (mint) => dexCache(mint, async () => {
   const [dex, curve, meta, sol] = await Promise.all([
@@ -106,15 +141,16 @@ const coinInfo = (mint) => dexCache(mint, async () => {
   const pair = (dex?.pairs || []).filter((p) => p.chainId === 'solana' && p.baseToken?.address === mint).sort((a, b) => (b.liquidity?.usd || 0) - (a.liquidity?.usd || 0))[0];
   if (!pair && !curve && !meta) return null;
   const priceSol = curve && !curve.complete ? curve.priceSol : Number(pair?.priceNative) || curve?.priceSol || 0;
-  const priceUsd = Number(pair?.priceUsd) || priceSol * sol;
+  const priceUsd = (curve && !curve.complete && curve.priceUsd) || Number(pair?.priceUsd) || priceSol * sol;
   const own = db.coins[mint];
   return {
     mint, name: meta?.name || pair?.baseToken?.name || 'Unknown coin', symbol: meta?.symbol || pair?.baseToken?.symbol || '',
     image: meta?.image || pair?.info?.imageUrl || '', description: meta?.description || '',
     priceSol, priceUsd, marketCap: Number(pair?.marketCap || pair?.fdv) || priceUsd * (curve?.supply || 1e9),
-    liquidityUsd: pair?.liquidity?.usd || (curve ? curve.realSol * sol * 2 : 0), volume24h: pair?.volume?.h24 || 0, change24h: pair?.priceChange?.h24 ?? null,
+    liquidityUsd: pair?.liquidity?.usd || (curve ? curve.realUsd * 2 : 0), volume24h: pair?.volume?.h24 || 0, change24h: pair?.priceChange?.h24 ?? null,
     pair: pair?.pairAddress || null, dex: pair?.dexId || (curve ? 'pumpfun' : null),
     onCurve: !!curve && !curve.complete, graduated: !!curve?.complete, progress: curve?.progress ?? null,
+    quote: curve?.quote || (pair?.quoteToken?.address ?? WSOL), quoteSymbol: curve?.quoteSymbol || pair?.quoteToken?.symbol || 'SOL', holderRewards: !!curve?.holderRewards,
     isPump: !!curve || /pump/i.test(pair?.dexId || '') || mint.endsWith('pump'), viaDoe: !!own?.live, createdAt: own?.createdAt || pair?.pairCreatedAt || null, solUsd: sol,
   };
 });
@@ -122,6 +158,7 @@ const coinInfo = (mint) => dexCache(mint, async () => {
 app.get('/api/config', wrap(async (_q, res) => res.json({
   feeBps: FEE_WALLET ? FEE_BPS : 0, feeWallet: FEE_WALLET?.toBase58() || null, pinata: !!PINATA_JWT, solUsd: await solUsd(), launches: Object.values(db.coins).filter((c) => c.live).length,
 })));
+app.get('/api/quotes', wrap(async (_q, res) => res.json({ default: P.PUMP_MINT.toBase58(), quotes: await quoteList() })));
 app.get('/api/coin/:mint', wrap(async (req, res) => {
   const mint = pk(req.params.mint, 'coin address').toBase58();
   const c = await coinInfo(mint);
@@ -143,6 +180,7 @@ async function geckoBars(pool, tf) {
 async function readCurveTrades(mint) {
   const [pda] = PublicKey.findProgramAddressSync([Buffer.from('bonding-curve'), new PublicKey(mint).toBuffer()], PUMP_PROGRAM);
   const curve = pda.toBase58(), have = curveTrades.get(mint) || { list: [], newest: null };
+  const cv = await curveOf(mint), tokQuote = cv && cv.quote !== WSOL ? cv.quote : null; // paired with a token: read that token's movement, not SOL's
   const sigs = (await connection.getSignaturesForAddress(pda, { limit: have.newest ? 60 : 120, ...(have.newest ? { until: have.newest } : {}) })).filter((x) => !x.err);
   const out = [];
   for (let i = 0; i < sigs.length; i += 4) {
@@ -151,7 +189,8 @@ async function readCurveTrades(mint) {
       if (!tx?.meta) return;
       const keys = [...tx.transaction.message.staticAccountKeys, ...(tx.meta.loadedAddresses?.writable || []), ...(tx.meta.loadedAddresses?.readonly || [])].map((a) => a.toBase58());
       const idx = keys.indexOf(curve); if (idx < 0) return;
-      const dSol = (tx.meta.postBalances[idx] - tx.meta.preBalances[idx]) / 1e9;
+      const own = (list) => Number((list || []).find((b) => b.mint === tokQuote && b.owner === curve)?.uiTokenAmount?.uiAmountString || 0);
+      const dSol = tokQuote ? own(tx.meta.postTokenBalances) - own(tx.meta.preTokenBalances) : (tx.meta.postBalances[idx] - tx.meta.preBalances[idx]) / 1e9;
       // Tokens that reached or left everyone except the curve. Counting it this way also catches
       // the launch transaction, where the creator's first buy happens as the curve is opened.
       const held = (list) => (list || []).filter((b) => b.mint === mint && b.owner !== curve).reduce((n, b) => n + Number(b.uiTokenAmount?.uiAmountString || 0), 0);
@@ -184,7 +223,7 @@ app.get('/api/chart/:mint', wrap(async (req, res) => {
     let bars = [], source = '';
     if (c?.pair) { try { bars = await geckoBars(c.pair, tf); source = 'index'; } catch {} }
     if (bars.length < 2 && c?.isPump && !c.graduated) {
-      try { const own = barsFromTrades(await readCurveTrades(mint), TF[tf][0], c.solUsd || await solUsd()); if (own.length >= bars.length) { bars = own; source = 'chain'; } } catch (e) { console.error('chart', mint, e?.message || e); }
+      try { const cv = await curveOf(mint); const own = barsFromTrades(await readCurveTrades(mint), TF[tf][0], cv && cv.quote !== WSOL ? cv.quoteUsd : (c.solUsd || await solUsd())); if (own.length >= bars.length) { bars = own; source = 'chain'; } } catch (e) { console.error('chart', mint, e?.message || e); }
     }
     if (!bars.length && lastGood.has(key)) return lastGood.get(key);
     const v = { tf, sec: TF[tf][0], supply, bars, source };
@@ -275,6 +314,82 @@ async function pumpportal(body) {
   if (/bad request/i.test(last)) throw httpErr(502, 'Pump.fun could not build that trade. Check the disposable wallet has enough SOL for it, then try again.');
   throw httpErr(502, `Pump.fun would not build that transaction: ${last}`);
 }
+// ── Swaps between SOL and whatever a coin is paired with, through Jupiter ───────────────
+const JUP = ['https://lite-api.jup.ag/swap/v1', 'https://api.jup.ag/swap/v1'];
+async function jupQuote(inputMint, outputMint, amount, slippageBps = 300) {
+  let last;
+  for (const base of JUP) {
+    try {
+      const q = await getJson(`${base}/quote?inputMint=${inputMint}&outputMint=${outputMint}&amount=${amount}&slippageBps=${slippageBps}&restrictIntermediateTokens=true`, 9000);
+      if (q?.outAmount) return { base, q };
+      last = new Error(q?.error || 'no route');
+    } catch (e) { last = e; }
+  }
+  throw last || new Error('no route');
+}
+async function jupSwap(owner, inputMint, outputMint, amount, slippageBps) {
+  const { base, q } = await jupQuote(inputMint, outputMint, amount, slippageBps);
+  const r = await getJson(`${base}/swap`, 12_000, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json' },
+    body: JSON.stringify({ quoteResponse: q, userPublicKey: owner.toBase58(), wrapAndUnwrapSol: true, dynamicComputeUnitLimit: true, prioritizationFeeLamports: 300_000 }) });
+  if (!r?.swapTransaction) throw new Error(r?.error || 'no swap transaction');
+  VersionedTransaction.deserialize(Buffer.from(r.swapTransaction, 'base64'));
+  return { tx: r.swapTransaction, out: String(q.outAmount), min: String(q.otherAmountThreshold || q.outAmount) };
+}
+const progCache = new Map();
+async function tokenProgramOf(mint) {
+  const k = mint.toBase58(); if (progCache.has(k)) return progCache.get(k);
+  const acc = await connection.getAccountInfo(mint); if (!acc) throw httpErr(404, 'No coin found at that address');
+  progCache.set(k, acc.owner); return acc.owner;
+}
+async function tokenBalance(owner, mint, program) {
+  const ata = getAssociatedTokenAddressSync(mint, owner, true, program);
+  const r = await connection.getTokenAccountBalance(ata).catch(() => null);
+  return new P.BN(r?.value?.amount || '0');
+}
+async function mustSimulate(owner, ixs, what) {
+  const sim = await P.simulate(connection, owner, [ComputeBudgetProgram.setComputeUnitLimit({ units: 900_000 }), ...ixs]);
+  if (sim.err) { console.error('simulate', what, JSON.stringify(sim.err), sim.logs.slice(-5).join(' | ')); const l = sim.logs.join(' ');
+    if (/insufficient (lamports|funds)/i.test(l)) throw httpErr(400, 'Not enough in the disposable wallet for this.');
+    if (/slippage|TooMuchSolRequired|TooLittleSolReceived|ExceededSlippage/i.test(l)) throw httpErr(400, 'The price moved more than your slippage allows. Raise the slippage or try again.');
+    throw httpErr(502, `Pump.fun would not accept that ${what}. Nothing was sent.`); }
+  return Math.min(1_000_000, Math.ceil((sim.units || 400_000) * 1.3) + 20_000);
+}
+
+// A coin on its curve that is paired with a token, not SOL. The Doe still pays and is paid in SOL:
+// a buy swaps SOL into the pairing token and then buys; a sell sells and then swaps what it got back to SOL.
+async function tokenPairTrade({ owner, mint, side, amount, pct, slippage, stage, expected }) {
+  const coinProgram = await tokenProgramOf(mint);
+  const st = await pumpSdk.fetchBuyState(mint, owner, coinProgram);
+  const quote = st.quoteMint, qProg = st.quoteTokenProgram, bps = Math.round(slippage * 100);
+  if (side === 'buy') {
+    if (stage !== 2) {
+      const sw = await jupSwap(owner, WSOL, quote.toBase58(), Math.round(amount * 1e9), Math.min(bps, 1000));
+      return { txs: [sw.tx], next: { stage: 2, expected: sw.min }, step: 'Swapping SOL into the pairing token' };
+    }
+    const have = await tokenBalance(owner, quote, qProg), want = new P.BN(String(expected || '0'));
+    const quoteAmount = want.gtn(0) && want.lt(have) ? want : have;
+    if (quoteAmount.lten(0)) throw httpErr(400, 'The swap into the pairing token has not landed yet. Try again in a moment.');
+    const [global, feeConfig] = await Promise.all([pumpSdk.fetchGlobal(), pumpSdk.fetchFeeConfig()]);
+    const out = P.getBuyV3TokenAmountFromQuoteAmount({ global, feeConfig, mintSupply: st.bondingCurve.tokenTotalSupply, bondingCurve: st.bondingCurve, amount: quoteAmount, curveBaseTokenBalance: st.curveBaseTokenBalance, quoteTransferFee: st.quoteTransferFee });
+    const ixs = await P.PUMP_SDK.buyExactQuoteInV3Instructions({ bondingCurve: st.bondingCurve, associatedUserAccountInfo: st.associatedUserAccountInfo, mint, user: owner, amount: out, quoteAmount, slippage, tokenProgram: coinProgram, quoteTokenProgram: qProg });
+    const units = await mustSimulate(owner, ixs, 'buy');
+    return { txs: [await P.unsigned(connection, owner, ixs, units)], step: 'Buying' };
+  }
+  if (stage !== 2) {
+    const held = await tokenBalance(owner, mint, coinProgram), sell = held.muln(pct).divn(100);
+    if (sell.lten(0)) throw httpErr(400, 'The disposable wallet holds none of this coin');
+    const [global, feeConfig] = await Promise.all([pumpSdk.fetchGlobal(), pumpSdk.fetchFeeConfig()]);
+    const quoteAmount = P.getSellSolAmountFromTokenAmount({ global, feeConfig, mintSupply: st.bondingCurve.tokenTotalSupply, bondingCurve: st.bondingCurve, amount: sell, quoteTransferFee: st.quoteTransferFee });
+    const ixs = await P.PUMP_SDK.sellV3Instructions({ bondingCurve: st.bondingCurve, mint, user: owner, amount: sell, quoteAmount, slippage, tokenProgram: coinProgram, quoteTokenProgram: qProg });
+    const units = await mustSimulate(owner, ixs, 'sale');
+    return { txs: [await P.unsigned(connection, owner, ixs, units)], next: { stage: 2 }, step: 'Selling' };
+  }
+  const got = await tokenBalance(owner, quote, qProg);
+  if (got.lten(0)) return { txs: [] };
+  const sw = await jupSwap(owner, quote.toBase58(), WSOL, got.toString(), Math.min(bps, 1000));
+  return { txs: [sw.tx], step: 'Swapping back to SOL' };
+}
+
 app.post('/api/trade/build', wrap(async (req, res) => {
   const owner = pk(req.body?.owner, 'wallet'), mint = pk(req.body?.mint, 'coin address');
   const side = req.body?.side === 'sell' ? 'sell' : 'buy';
@@ -287,6 +402,11 @@ app.post('/api/trade/build', wrap(async (req, res) => {
     const pct = Math.min(100, Math.max(1, Math.round(Number(req.body?.percent) || 0)));
     if (!pct) throw httpErr(400, 'Choose how much to sell');
     amount = `${pct}%`; denominatedInSol = 'false';
+  }
+  const curve = await curveOf(mint.toBase58());
+  if (curve && !curve.complete && curve.quote !== WSOL) {
+    const stage = Number(req.body?.stage) || 1;
+    return res.json(await tokenPairTrade({ owner, mint, side, amount: Number(req.body?.amount), pct: Math.min(100, Math.max(1, Math.round(Number(req.body?.percent) || 0))), slippage, stage, expected: req.body?.expected }));
   }
   const tx = await pumpportal({ publicKey: owner.toBase58(), action: side, mint: mint.toBase58(), amount, denominatedInSol, slippage, priorityFee: 0.0005, pool: 'auto' });
   res.json({ txs: [tx] });
@@ -378,17 +498,29 @@ app.post('/api/launch/build', wrap(async (req, res) => {
   if (!name || !symbol) throw httpErr(400, 'Give the coin a name and a ticker');
   const id = String(b.imageId || ''); const file = path.join(DATA_DIR, 'media', path.basename(id));
   if (!id || !fs.existsSync(file)) throw httpErr(400, 'Add an image for the coin');
-  const twitter = link(b.twitter, ['x.com', 'twitter.com']), telegram = link(b.telegram, ['t.me', 'telegram.me']), website = link(b.website);
+  const twitter = link(b.twitter, ['x.com', 'twitter.com']), telegram = link(b.telegram, ['t.me', 'telegram.me']);
   if (twitter === null) throw httpErr(400, 'The X link must be an x.com link');
   if (telegram === null) throw httpErr(400, 'The Telegram link must be a t.me link');
-  if (website === null) throw httpErr(400, 'That website link does not look right');
+  const website = `${baseUrl(req)}/coin/${mint.toBase58()}`; // always the coin's page here
   const devBuy = Math.max(0, Number(b.devBuy) || 0);
   if (devBuy > 85) throw httpErr(400, 'The first buy is too large');
+  const quote = b.quote ? pk(b.quote, 'pairing token') : P.PUMP_MINT, solPair = P.isSol(quote), holderReward = b.holderReward !== false;
+  const stage = Number(b.stage) || 1;
+  let rq;
+  try { rq = await pumpSdk.resolveQuoteMint(solPair ? P.SOL_MINT : quote); } catch (e) { throw httpErr(400, 'Pump.fun does not accept that token as a pair right now. Pick another.'); }
   const bal = await connection.getBalance(owner);
-  if (bal < (devBuy + 0.03) * 1e9) throw httpErr(400, `The disposable wallet needs about ${(devBuy + 0.03).toFixed(3)} SOL for this launch and holds ${(bal / 1e9).toFixed(3)}.`);
+  if (stage === 1 && bal < (devBuy + 0.035) * 1e9) throw httpErr(400, `The disposable wallet needs about ${(devBuy + 0.035).toFixed(3)} SOL for this launch and holds ${(bal / 1e9).toFixed(3)}.`);
+
+  // A first buy on a token pair needs the pairing token first: swap SOL into it, then create and buy together.
+  if (devBuy > 0 && !solPair && stage === 1) {
+    let sw;
+    try { sw = await jupSwap(owner, WSOL, quote.toBase58(), Math.round(devBuy * 1e9), 300); }
+    catch (e) { console.error('launch swap', e?.message || e); throw httpErr(400, 'A first buy is not available for this pair right now. Set the first buy to none, or pick another pair.'); }
+    return res.json({ txs: [sw.tx], next: { stage: 2, expected: sw.min }, step: 'Swapping SOL into the pairing token for your first buy' });
+  }
 
   // metadata: on IPFS when a Pinata key is set, otherwise served by this site
-  const meta = { name, symbol, description, showName: true, createdOn: 'https://pump.fun', ...(twitter ? { twitter } : {}), ...(telegram ? { telegram } : {}), ...(website ? { website } : {}) };
+  const meta = { name, symbol, description, showName: true, createdOn: 'https://pump.fun', ...(twitter ? { twitter } : {}), ...(telegram ? { telegram } : {}), website };
   let image, uri;
   if (PINATA_JWT) {
     const mime = Object.keys(EXT).find((k) => EXT[k] === id.split('.').pop()) || 'image/png';
@@ -398,10 +530,27 @@ app.post('/api/launch/build', wrap(async (req, res) => {
     image = `${baseUrl(req)}/media/${path.basename(id)}`;
     uri = `${baseUrl(req)}/meta/${mint.toBase58()}.json`;
   }
-  db.coins[mint.toBase58()] = { mint: mint.toBase58(), name, symbol, description, image, twitter, telegram, website, creator: owner.toBase58(), createdAt: Date.now(), live: false, meta: { ...meta, image } };
+  db.coins[mint.toBase58()] = { mint: mint.toBase58(), name, symbol, description, image, twitter, telegram, website, creator: owner.toBase58(), createdAt: Date.now(), live: false,
+    quote: solPair ? WSOL : quote.toBase58(), holderRewards: holderReward, meta: { ...meta, image } };
   save();
-  const tx = await pumpportal({ publicKey: owner.toBase58(), action: 'create', tokenMetadata: { name, symbol, uri }, mint: mint.toBase58(), denominatedInSol: 'true', amount: devBuy, slippage: 15, priorityFee: 0.0005, pool: 'pump' });
-  res.json({ txs: [tx], uri });
+
+  const base = { mint, name, symbol, uri, creator: owner, user: owner, mayhemMode: false, holderReward,
+    ...(solPair ? {} : { quoteMint: rq.mint, quoteTokenProgram: rq.quoteTokenProgram, ...(rq.pumpQuote ? { pumpQuote: rq.pumpQuote.accounts } : {}) }) };
+  let ixs;
+  if (devBuy > 0) {
+    let quoteAmount;
+    if (solPair) quoteAmount = new P.BN(Math.round(devBuy * 1e9));
+    else {
+      const have = await tokenBalance(owner, quote, rq.quoteTokenProgram), want = new P.BN(String(b.expected || '0'));
+      quoteAmount = (want.gtn(0) && want.lt(have) ? want : have).muln(98).divn(100); // the cost cap sits just above this, inside what the wallet holds
+      if (quoteAmount.lten(0)) throw httpErr(400, 'The swap for your first buy has not landed yet. Try again in a moment.');
+    }
+    const [global, feeConfig, quoteControl] = await Promise.all([pumpSdk.fetchGlobal(), pumpSdk.fetchFeeConfig(), pumpSdk.fetchQuoteControl()]);
+    const amount = P.getBuyTokenAmountFromSolAmount({ global, feeConfig, mintSupply: null, bondingCurve: null, amount: quoteAmount, quoteMint: solPair ? P.SOL_MINT : rq.mint, quoteControl, ...(rq.pumpQuote ? { pumpQuote: rq.pumpQuote.curve } : {}) });
+    ixs = await P.PUMP_SDK.createV2AndBuyV2Instructions({ ...base, global, amount, quoteAmount, slippage: 1 });
+  } else ixs = [await P.PUMP_SDK.createV2Instruction(base)];
+  const units = await mustSimulate(owner, ixs, 'launch');
+  res.json({ txs: [await P.unsigned(connection, owner, ixs, units, 400_000)], uri });
 }));
 app.get('/meta/:file', (req, res) => {
   const c = db.coins[String(req.params.file).replace(/\.json$/, '')];
@@ -436,7 +585,6 @@ app.post('/api/send', wrap(async (req, res) => {
 }));
 
 // ── Read-only checks: build a transaction and simulate it, never send ──────────────
-const pumpSdk = new P.OnlinePumpSdk(connection);
 const diag = (fn) => async (req, res) => { try { res.json(await fn(req.query)); } catch (e) { res.json({ threw: String(e?.message || e).slice(0, 600), name: e?.name }); } };
 app.get('/api/diag/quotes', diag(async () => {
   const list = await pumpSdk.fetchSupportedQuoteMints();
@@ -463,6 +611,11 @@ app.get('/api/diag/create', diag(async (q) => {
   } else ixs = [await P.PUMP_SDK.createV2Instruction(base)];
   const sim = await P.simulate(connection, payer, [ComputeBudgetProgram.setComputeUnitLimit({ units: 600_000 }), ...ixs]);
   return { source: r.source, decimals: r.decimals, program: r.quoteTokenProgram.toBase58(), ixs: ixs.length, ...sim };
+}));
+app.get('/api/diag/jup', diag(async (q) => {
+  const sw = await jupSwap(new PublicKey(q.payer), q.in || WSOL, q.out, String(q.amount || 10000000), 300);
+  const sim = await connection.simulateTransaction(VersionedTransaction.deserialize(Buffer.from(sw.tx, 'base64')), { sigVerify: false, replaceRecentBlockhash: true });
+  return { out: sw.out, min: sw.min, err: sim.value.err, logs: (sim.value.logs || []).slice(-4) };
 }));
 app.get('/api/diag/portal', diag(async (q) => {
   const r = await fetch(PUMPPORTAL, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ publicKey: q.payer, action: q.side || 'buy', mint: q.mint, amount: q.side === 'sell' ? '100%' : Number(q.sol || 0.01), denominatedInSol: q.side === 'sell' ? 'false' : 'true', slippage: 25, priorityFee: 0.0005, pool: q.pool || 'auto' }) });

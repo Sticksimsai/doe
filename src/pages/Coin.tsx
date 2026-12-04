@@ -41,6 +41,20 @@ export default function Coin() {
   const feePct = (cfg?.feeBps ?? 0) / 100;
   const ready = !!doe && doe.backedUp;
 
+  // A trade is one transaction for a SOL-paired coin and two for a token-paired one (a swap either side of it).
+  // Returns the signature of the leg that moved SOL, which is what Doe's fee is worked out from.
+  async function run(body: Record<string, unknown>, solLeg: 'first' | 'last') {
+    type Built = { txs: string[]; next?: Record<string, unknown>; step?: string };
+    let b = await api<Built>('/api/trade/build', body), sig = '';
+    for (let i = 0; i < 3; i++) {
+      if (b.step) setStep(`${b.step}, nothing to approve`);
+      if (b.txs.length) { const r = await signAndSend(b.txs, D.signer(doe!), { kind: 'trade', mint }); if (solLeg === 'last' || !sig) sig = r.signature; }
+      if (!b.next) break;
+      b = await api<Built>('/api/trade/build', { ...body, ...b.next });
+    }
+    return sig;
+  }
+
   async function trade() {
     if (!ready) return setSetup(true);
     setBusy(true); setMsg(null);
@@ -50,9 +64,7 @@ export default function Coin() {
         setStep('Checking the disposable wallet');
         await ensureFunded(doe!, a * (1 + feePct / 100) + BUFFER, { publicKey: publicKey?.toBase58() || null, sign: signTransaction, connect: () => setVisible(true) }, setStep);
         setStep(`Buying from ${doe!.label}, nothing to approve`);
-        const b = await api<{ txs: string[] }>('/api/trade/build', { owner: doe!.address, mint, side: 'buy', amount: a, slippage: slip });
-        const r = await signAndSend(b.txs, D.signer(doe!), { kind: 'trade', mint });
-        await D.payFee(doe!, r.signature);
+        await D.payFee(doe!, await run({ owner: doe!.address, mint, side: 'buy', amount: a, slippage: slip }, 'first'));
         setMsg({ ok: true, text: `Bought $${coin?.symbol || 'coin'}. It is held by ${doe!.label}.` }); setAmount('');
         toast({ kind: 'ok', title: `Bought $${coin?.symbol || 'coin'}`, body: `${a} SOL, signed by ${doe!.label}` });
       } else {
@@ -60,9 +72,7 @@ export default function Coin() {
         setStep('Checking the disposable wallet');
         await ensureFunded(doe!, 0, { publicKey: publicKey?.toBase58() || null, sign: signTransaction, connect: () => setVisible(true) }, setStep);
         setStep(`Selling from ${doe!.label}, nothing to approve`);
-        const b = await api<{ txs: string[] }>('/api/trade/build', { owner: doe!.address, mint, side: 'sell', percent: pct, slippage: slip });
-        const r = await signAndSend(b.txs, D.signer(doe!), { kind: 'trade', mint });
-        await D.payFee(doe!, r.signature);
+        await D.payFee(doe!, await run({ owner: doe!.address, mint, side: 'sell', percent: pct, slippage: slip }, 'last'));
         setMsg({ ok: true, text: `Sold ${pct}% of your $${coin?.symbol || 'coin'}. The SOL is in ${doe!.label}.` });
         toast({ kind: 'ok', title: `Sold ${pct}% of $${coin?.symbol || 'coin'}`, body: `The SOL is in ${doe!.label}` });
       }
@@ -86,6 +96,8 @@ export default function Coin() {
                 <span>${coin.symbol}</span>
                 <span className={coin.onCurve ? 'tag hl' : 'tag'}>{coin.onCurve ? 'On the Pump.fun curve' : coin.graduated ? 'Graduated' : coin.dex || 'Listed'}</span>
                 {coin.viaDoe && <span className="tag ok">Launched with Doe</span>}
+                {coin.holderRewards && <span className="tag ok">Holder rewards</span>}
+                {coin.quoteSymbol && coin.quoteSymbol !== 'SOL' && <span className="tag">Paired with ${coin.quoteSymbol}</span>}
                 <Copy text={coin.mint}>{short(coin.mint, 5)}</Copy>
                 <a className="link out" href={`https://pump.fun/coin/${coin.mint}`} target="_blank" rel="noreferrer">Pump.fun <Out /></a>
                 <a className="link out" href={solscan(coin.mint, 'token')} target="_blank" rel="noreferrer">Solscan <Out /></a>

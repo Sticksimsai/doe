@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Keypair } from '@solana/web3.js';
 import { useWallet } from '@solana/wallet-adapter-react';
@@ -10,13 +10,23 @@ import { useConfig } from '../main';
 
 const LAUNCH_COST = 0.035; // SOL set aside for Pump.fun's creation cost, accounts and network fees
 
+type Quote = { mint: string; symbol: string; name: string; image: string };
+
 export default function Launch() {
   const nav = useNavigate();
   const cfg = useConfig();
   const { publicKey, signTransaction } = useWallet();
   const { setVisible } = useWalletModal();
   const { all, doe, pick } = useActiveDoe();
-  const [f, setF] = useState({ name: '', symbol: '', description: '', twitter: '', telegram: '', website: '', devBuy: '' });
+  const [f, setF] = useState({ name: '', symbol: '', description: '', twitter: '', telegram: '', devBuy: '' });
+  const [quotes, setQuotes] = useState<Quote[]>([]);
+  const [quote, setQuote] = useState('');
+  const [rewards, setRewards] = useState(true);
+  const [picking, setPicking] = useState(false);
+  const [find, setFind] = useState('');
+  useEffect(() => { api<{ default: string; quotes: Quote[] }>('/api/quotes').then((r) => { setQuotes(r.quotes); setQuote((q) => q || r.default); }).catch(() => {}); }, []);
+  const pair = quotes.find((q) => q.mint === quote);
+  const shown = useMemo(() => { const k = find.trim().toLowerCase(); return (k ? quotes.filter((q) => q.symbol.toLowerCase().includes(k) || q.name.toLowerCase().includes(k) || q.mint === find.trim()) : quotes).slice(0, 60); }, [quotes, find]);
   const [img, setImg] = useState<{ url: string; id: string } | null>(null);
   const [uploading, setUploading] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -51,10 +61,18 @@ export default function Launch() {
       await ensureFunded(doe!, need, { publicKey: publicKey?.toBase58() || null, sign: signTransaction, connect: () => setVisible(true) }, setStep);
       const mint = Keypair.generate(); // the new coin's address, made here and used once
       setStep('Preparing the coin');
-      const b = await api<{ txs: string[] }>('/api/launch/build', { owner: doe!.address, mint: mint.publicKey.toBase58(), ...f, imageId: img!.id, devBuy: dev });
+      const body = { owner: doe!.address, mint: mint.publicKey.toBase58(), ...f, imageId: img!.id, devBuy: dev, quote: quote || undefined, holderReward: rewards };
+      type Built = { txs: string[]; next?: Record<string, unknown>; step?: string };
+      let b = await api<Built>('/api/launch/build', body), swapSig = '';
+      if (b.next) { // a first buy on a token pair: the Doe swaps SOL into the pairing token, then creates and buys
+        setStep(b.step || 'Preparing the first buy');
+        swapSig = (await signAndSend(b.txs, D.signer(doe!), { kind: 'trade' })).signature;
+        setStep('Preparing the coin');
+        b = await api<Built>('/api/launch/build', { ...body, ...b.next });
+      }
       setStep(`Launching from ${doe!.label}, nothing to approve`);
       const r = await signAndSend(b.txs, [D.keySigner(mint), D.signer(doe!)], { kind: 'launch', mint: mint.publicKey.toBase58() });
-      if (dev > 0) await D.payFee(doe!, r.signature);
+      if (dev > 0) await D.payFee(doe!, swapSig || r.signature);
       nav(`/coin/${mint.publicKey.toBase58()}`);
     } catch (e: any) { setErr(e.message); } finally { setBusy(false); setStep(''); }
   }
@@ -83,18 +101,40 @@ export default function Launch() {
             </div>
           </fieldset>
           <fieldset>
-            <legend>2 · Links (optional)</legend>
-            <div className="form">
-              <label className="field"><span>X</span><input value={f.twitter} onChange={set('twitter')} placeholder="x.com/yourcoin, or a tweet link" /></label>
-              <div className="pair" style={{ gridTemplateColumns: '1fr 1fr' }}>
-                <label className="field"><span>Telegram</span><input value={f.telegram} onChange={set('telegram')} placeholder="t.me/yourcoin" /></label>
-                <label className="field"><span>Website</span><input value={f.website} onChange={set('website')} placeholder="yourcoin.com" /></label>
+            <legend>2 · Pairing and rewards</legend>
+            <button type="button" className={`switch ${rewards ? 'on' : ''}`} onClick={() => setRewards(!rewards)} aria-pressed={rewards}>
+              <i /><span><b>Holder rewards</b><small>{rewards ? 'On. The fee that would go to the creator is paid out to holders by Pump.fun. This cannot be changed after launch.' : 'Off. The creator fee is paid to the Doe that launches the coin.'}</small></span>
+            </button>
+            <div className="field" style={{ marginTop: 14 }}><span>Paired with</span>
+              <button type="button" className="pairbtn" onClick={() => setPicking(!picking)}>
+                <Thumb src={pair?.image} name={pair?.symbol || '?'} /><b>${pair?.symbol || '…'}</b><em>{pair?.name || 'Loading the list'}</em><u>{picking ? 'Close' : 'Change'}</u>
+              </button>
+            </div>
+            {picking && (
+              <div className="pairlist">
+                <input autoFocus value={find} onChange={(e) => setFind(e.target.value)} placeholder={`Search ${quotes.length} listed tokens`} />
+                <div>{shown.map((q) => (
+                  <button type="button" key={q.mint} className={q.mint === quote ? 'on' : ''} onClick={() => { setQuote(q.mint); setPicking(false); setFind(''); }}>
+                    <Thumb src={q.image} name={q.symbol} /><b>${q.symbol}</b><em>{q.name}</em>
+                  </button>
+                ))}{!shown.length && <p className="small muted" style={{ padding: 12 }}>Nothing listed matches that.</p>}</div>
               </div>
+            )}
+            <p className="small muted" style={{ marginTop: 10 }}>The coin trades against this token on Pump.fun{rewards ? ', and holder rewards are paid in it' : ''}. Buyers on Doe still pay in SOL.</p>
+          </fieldset>
+          <fieldset>
+            <legend>3 · Links</legend>
+            <div className="form">
+              <div className="pair" style={{ gridTemplateColumns: '1fr 1fr' }}>
+                <label className="field"><span>X (optional)</span><input value={f.twitter} onChange={set('twitter')} placeholder="x.com/yourcoin, or a tweet link" /></label>
+                <label className="field"><span>Telegram (optional)</span><input value={f.telegram} onChange={set('telegram')} placeholder="t.me/yourcoin" /></label>
+              </div>
+              <div className="field"><span>Website</span><div className="locked"><b>{location.host}/coin/…</b><em>Locked to the coin's page here</em></div></div>
             </div>
           </fieldset>
           <fieldset>
-            <legend>3 · First buy (optional)</legend>
-            <p className="small muted" style={{ marginBottom: 12 }}>Buy some of your own coin in the same transaction as the launch, before anyone else can.</p>
+            <legend>4 · First buy (optional)</legend>
+            <p className="small muted" style={{ marginBottom: 12 }}>Buy some of your own coin as it launches, before anyone else can.{pair && pair.symbol !== 'SOL' ? ` Entered in SOL: the Doe swaps it into $${pair.symbol} first, then creates the coin and buys in one transaction.` : ''}</p>
             <div className="amount"><input inputMode="decimal" placeholder="0" value={f.devBuy} onChange={(e) => setF({ ...f, devBuy: e.target.value.replace(/[^0-9.]/g, '') })} /><span>SOL</span></div>
             <div className="presets">{['0', '0.5', '1', '3'].map((p) => <button key={p} className={(f.devBuy || '0') === p ? 'on' : ''} onClick={() => setF({ ...f, devBuy: p === '0' ? '' : p })}>{p === '0' ? 'None' : p}</button>)}</div>
           </fieldset>
@@ -110,6 +150,8 @@ export default function Launch() {
             <div><span>Creator on record</span><b>{doe ? `${doe.label} · ${short(doe.address)}` : 'a new Doe'}</b></div>
             <div><span>Your main wallet</span><b><Enc n={12} /></b></div>
             <div><span>Venue</span><b>Pump.fun</b></div>
+            <div><span>Paired with</span><b>${pair?.symbol || '…'}</b></div>
+            <div><span>Holder rewards</span><b>{rewards ? 'on' : 'off'}</b></div>
             <div><span>First buy</span><b>{dev ? `${sol(dev)} SOL` : 'none'}</b></div>
             <div><span>The Doe needs</span><b>{sol(need)} SOL{cfg?.solUsd ? ` · ${usd(need * cfg.solUsd)}` : ''}</b></div>
           </div>
@@ -124,7 +166,7 @@ export default function Launch() {
           {busy && <Relay compact stage={/Approve/.test(step) ? 1 : /Launching/.test(step) ? 2 : 1} doeLabel={doe?.label} />}
           {step && <p className="step-line"><i className="dot" />{step}</p>}
           {err && <p className="msg">{err}</p>}
-          <p className="small muted" style={{ marginTop: 14 }}>If the Doe is short of SOL, your main wallet is asked to send the difference first. Creator fees from Pump.fun are paid to the Doe, so keep its backup. <Link to="/how">How it works</Link></p>
+          <p className="small muted" style={{ marginTop: 14 }}>If the Doe is short of SOL, your main wallet is asked to send the difference first. {rewards ? 'With holder rewards on there is no creator fee to collect.' : 'Creator fees from Pump.fun are paid to the Doe, so keep its backup.'} <Link to="/how">How it works</Link></p>
         </aside>
       </div>
       {setup && <DoeSetup existing={doe && !doe.backedUp ? doe : null} close={() => setSetup(false)} onReady={(d) => pick(d.address)} />}
