@@ -387,8 +387,8 @@ async function tokenPairTrade({ owner, mint, side, amount, pct, slippage, stage,
   const quote = st.quoteMint, qProg = st.quoteTokenProgram, bps = Math.round(slippage * 100);
   if (side === 'buy') {
     if (stage !== 2) {
-      const sw = await jupSwap(owner, WSOL, quote.toBase58(), Math.round(amount * 1e9), Math.min(bps, 1000));
-      return { txs: [sw.tx], next: { stage: 2, expected: sw.min }, step: 'Swapping SOL into the pairing token' };
+      const sw = await swapAny(owner, WSOL, quote.toBase58(), Math.round(amount * 1e9), Math.min(bps, 1000));
+      return { txs: sw.txs, next: { stage: 2, expected: sw.min }, step: 'Swapping SOL into the pairing token' };
     }
     const have = await tokenBalance(owner, quote, qProg), want = new P.BN(String(expected || '0'));
     const quoteAmount = want.gtn(0) && want.lt(have) ? want : have;
@@ -410,8 +410,8 @@ async function tokenPairTrade({ owner, mint, side, amount, pct, slippage, stage,
   }
   const got = await tokenBalance(owner, quote, qProg);
   if (got.lten(0)) return { txs: [] };
-  const sw = await jupSwap(owner, quote.toBase58(), WSOL, got.toString(), Math.min(bps, 1000));
-  return { txs: [sw.tx], step: 'Swapping back to SOL' };
+  const sw = await swapAny(owner, quote.toBase58(), WSOL, got.toString(), Math.min(bps, 1000));
+  return { txs: sw.txs, step: 'Swapping back to SOL' };
 }
 
 app.post('/api/trade/build', wrap(async (req, res) => {
@@ -428,8 +428,8 @@ app.post('/api/trade/build', wrap(async (req, res) => {
     amount = `${pct}%`; denominatedInSol = 'false';
   }
   const curve = await curveOf(mint.toBase58());
-  if (curve && !curve.complete && curve.quote !== WSOL) {
-    const stage = Number(req.body?.stage) || 1;
+  const stage = Number(req.body?.stage) || 1;
+  if ((curve && !curve.complete && curve.quote !== WSOL) || stage === 2) {
     return res.json(await tokenPairTrade({ owner, mint, side, amount: Number(req.body?.amount), pct: Math.min(100, Math.max(1, Math.round(Number(req.body?.percent) || 0))), slippage, stage, expected: req.body?.expected }));
   }
   const tx = await pumpportal({ publicKey: owner.toBase58(), action: side, mint: mint.toBase58(), amount, denominatedInSol, slippage, priorityFee: 0.0005, pool: 'auto' });
@@ -538,9 +538,9 @@ app.post('/api/launch/build', wrap(async (req, res) => {
   // A first buy on a token pair needs the pairing token first: swap SOL into it, then create and buy together.
   if (devBuy > 0 && !solPair && stage === 1) {
     let sw;
-    try { sw = await jupSwap(owner, WSOL, quote.toBase58(), Math.round(devBuy * 1e9), 300); }
-    catch (e) { console.error('launch swap', e?.message || e); throw httpErr(400, 'A first buy is not available for this pair right now. Set the first buy to none, or pick another pair.'); }
-    return res.json({ txs: [sw.tx], next: { stage: 2, expected: sw.min }, step: 'Swapping SOL into the pairing token for your first buy' });
+    try { sw = await swapAny(owner, WSOL, quote.toBase58(), Math.round(devBuy * 1e9), 300); }
+    catch (e) { throw httpErr(400, 'A first buy is not available for this pair right now. Set the first buy to none, or pick another pair.'); }
+    return res.json({ txs: sw.txs, next: { stage: 2, expected: sw.min }, step: 'Swapping SOL into the pairing token for your first buy' });
   }
 
   // metadata: on IPFS when a Pinata key is set, otherwise served by this site
@@ -560,21 +560,20 @@ app.post('/api/launch/build', wrap(async (req, res) => {
 
   const base = { mint, name, symbol, uri, creator: owner, user: owner, mayhemMode: false, holderReward,
     ...(solPair ? {} : { quoteMint: rq.mint, quoteTokenProgram: rq.quoteTokenProgram, ...(rq.pumpQuote ? { pumpQuote: rq.pumpQuote.accounts } : {}) }) };
-  let ixs;
-  if (devBuy > 0) {
-    let quoteAmount;
-    if (solPair) quoteAmount = new P.BN(Math.round(devBuy * 1e9));
-    else {
-      const have = await tokenBalance(owner, quote, rq.quoteTokenProgram), want = new P.BN(String(b.expected || '0'));
-      quoteAmount = (want.gtn(0) && want.lt(have) ? want : have).muln(98).divn(100); // the cost cap sits just above this, inside what the wallet holds
-      if (quoteAmount.lten(0)) throw httpErr(400, 'The swap for your first buy has not landed yet. Try again in a moment.');
-    }
-    const [global, feeConfig, quoteControl] = await Promise.all([pumpSdk.fetchGlobal(), pumpSdk.fetchFeeConfig(), pumpSdk.fetchQuoteControl()]);
-    const amount = P.getBuyTokenAmountFromSolAmount({ global, feeConfig, mintSupply: null, bondingCurve: null, amount: quoteAmount, quoteMint: solPair ? P.SOL_MINT : rq.mint, quoteControl, ...(rq.pumpQuote ? { pumpQuote: rq.pumpQuote.curve } : {}) });
-    ixs = await P.PUMP_SDK.createV2AndBuyV2Instructions({ ...base, global, amount, quoteAmount, slippage: 1 });
-  } else ixs = [await P.PUMP_SDK.createV2Instruction(base)];
+  // SOL pair: the coin is created and the first buy made in one transaction. Token pair: both will not fit in one,
+  // so the coin is created here and the first buy follows straight after, paid with what the swap brought in.
+  let ixs, then = null;
+  if (devBuy > 0 && solPair) {
+    const [global, feeConfig] = await Promise.all([pumpSdk.fetchGlobal(), pumpSdk.fetchFeeConfig()]);
+    const solAmount = new P.BN(Math.round(devBuy * 1e9));
+    const amount = P.getBuyTokenAmountFromSolAmount({ global, feeConfig, mintSupply: null, bondingCurve: null, amount: solAmount, quoteMint: P.SOL_MINT });
+    ixs = await P.PUMP_SDK.createV2AndBuyInstructions({ ...base, global, amount, solAmount });
+  } else {
+    ixs = [await P.PUMP_SDK.createV2Instruction(base)];
+    if (devBuy > 0) then = { stage: 2, expected: String(b.expected || '') };
+  }
   const units = await mustSimulate(owner, ixs, 'launch');
-  res.json({ txs: [await P.unsigned(connection, owner, ixs, units, 400_000)], uri });
+  res.json({ txs: [await P.unsigned(connection, owner, ixs, units, 400_000)], uri, then });
 }));
 app.get('/meta/:file', (req, res) => {
   const c = db.coins[String(req.params.file).replace(/\.json$/, '')];

@@ -5,7 +5,7 @@ import { useWallet } from '@solana/wallet-adapter-react';
 import { useWalletModal } from '@solana/wallet-adapter-react-ui';
 import { api, short, sol, signAndSend, usd } from '../api';
 import * as D from '../disposable';
-import { Cipher, DoeSetup, Enc, Relay, Thumb, ensureFunded, useActiveDoe } from '../ui';
+import { Cipher, DoeSetup, Enc, Relay, Thumb, ensureFunded, useActiveDoe, useToast } from '../ui';
 import { useConfig } from '../main';
 
 const LAUNCH_COST = 0.035; // SOL set aside for Pump.fun's creation cost, accounts and network fees
@@ -15,6 +15,7 @@ type Quote = { mint: string; symbol: string; name: string; image: string };
 export default function Launch() {
   const nav = useNavigate();
   const cfg = useConfig();
+  const toast = useToast();
   const { publicKey, signTransaction } = useWallet();
   const { setVisible } = useWalletModal();
   const { all, doe, pick } = useActiveDoe();
@@ -62,7 +63,7 @@ export default function Launch() {
       const mint = Keypair.generate(); // the new coin's address, made here and used once
       setStep('Preparing the coin');
       const body = { owner: doe!.address, mint: mint.publicKey.toBase58(), ...f, imageId: img!.id, devBuy: dev, quote: quote || undefined, holderReward: rewards };
-      type Built = { txs: string[]; next?: Record<string, unknown>; step?: string };
+      type Built = { txs: string[]; next?: Record<string, unknown>; then?: Record<string, unknown> | null; step?: string };
       let b = await api<Built>('/api/launch/build', body), swapSig = '';
       if (b.next) { // a first buy on a token pair: the Doe swaps SOL into the pairing token, then creates and buys
         setStep(b.step || 'Preparing the first buy');
@@ -72,6 +73,13 @@ export default function Launch() {
       }
       setStep(`Launching from ${doe!.label}, nothing to approve`);
       const r = await signAndSend(b.txs, [D.keySigner(mint), D.signer(doe!)], { kind: 'launch', mint: mint.publicKey.toBase58() });
+      if (b.then) { // token pair: the first buy goes in right behind the launch
+        setStep('Making your first buy');
+        try {
+          const buy = await api<Built>('/api/trade/build', { owner: doe!.address, mint: mint.publicKey.toBase58(), side: 'buy', amount: dev, slippage: 25, ...b.then });
+          await signAndSend(buy.txs, D.signer(doe!), { kind: 'trade', mint: mint.publicKey.toBase58() });
+        } catch (e: any) { toast({ kind: 'bad', title: 'The coin is live, but the first buy did not go through', body: `${e.message} What was swapped for it is still in ${doe!.label}.` }); }
+      }
       if (dev > 0) await D.payFee(doe!, swapSig || r.signature);
       nav(`/coin/${mint.publicKey.toBase58()}`);
     } catch (e: any) { setErr(e.message); } finally { setBusy(false); setStep(''); }
@@ -134,7 +142,7 @@ export default function Launch() {
           </fieldset>
           <fieldset>
             <legend>4 · First buy (optional)</legend>
-            <p className="small muted" style={{ marginBottom: 12 }}>Buy some of your own coin as it launches, before anyone else can.{pair && pair.symbol !== 'SOL' ? ` Entered in SOL: the Doe swaps it into $${pair.symbol} first, then creates the coin and buys in one transaction.` : ''}</p>
+            <p className="small muted" style={{ marginBottom: 12 }}>Buy some of your own coin as it launches, before anyone else can.{pair && pair.symbol !== 'SOL' ? ` Entered in SOL: the Doe swaps it into $${pair.symbol} first, creates the coin, and buys straight after. It is not in the same transaction as the launch, so a fast bot can get in first.` : ''}</p>
             <div className="amount"><input inputMode="decimal" placeholder="0" value={f.devBuy} onChange={(e) => setF({ ...f, devBuy: e.target.value.replace(/[^0-9.]/g, '') })} /><span>SOL</span></div>
             <div className="presets">{['0', '0.5', '1', '3'].map((p) => <button key={p} className={(f.devBuy || '0') === p ? 'on' : ''} onClick={() => setF({ ...f, devBuy: p === '0' ? '' : p })}>{p === '0' ? 'None' : p}</button>)}</div>
           </fieldset>
