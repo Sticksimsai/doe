@@ -256,14 +256,23 @@ app.post('/api/fund/build', wrap(async (req, res) => {
 
 // ── Trades on Pump.fun, built by PumpPortal and signed by the disposable wallet ──
 async function pumpportal(body) {
-  const r = await fetch(PUMPPORTAL, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(15_000) });
-  if (r.status !== 200) {
-    const t = (await r.text().catch(() => '')).slice(0, 200);
-    throw httpErr(502, `Pump.fun would not build that transaction${t ? ': ' + t : ' (' + (r.statusText || r.status) + ')'}`);
+  // PumpPortal checks the wallet against its own view of the chain, which can trail ours by a second
+  // or two. A wallet that was loaded a moment ago can look empty to it, so a refusal is retried.
+  let last = '';
+  for (let i = 0; i < 5; i++) {
+    if (i) await new Promise((ok) => setTimeout(ok, 1500));
+    const r = await fetch(PUMPPORTAL, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(15_000) });
+    if (r.status === 200) {
+      const bytes = Buffer.from(await r.arrayBuffer());
+      VersionedTransaction.deserialize(bytes); // throws if what came back is not a transaction
+      return bytes.toString('base64');
+    }
+    last = (await r.text().catch(() => '')).slice(0, 200) || String(r.statusText || r.status);
+    console.error('pumpportal', r.status, last, body.action, body.mint, body.amount, 'try', i + 1);
+    if (r.status !== 400) break;
   }
-  const bytes = Buffer.from(await r.arrayBuffer());
-  VersionedTransaction.deserialize(bytes); // throws if what came back is not a transaction
-  return bytes.toString('base64');
+  if (/bad request/i.test(last)) throw httpErr(502, 'Pump.fun could not build that trade. Check the disposable wallet has enough SOL for it, then try again.');
+  throw httpErr(502, `Pump.fun would not build that transaction: ${last}`);
 }
 app.post('/api/trade/build', wrap(async (req, res) => {
   const owner = pk(req.body?.owner, 'wallet'), mint = pk(req.body?.mint, 'coin address');
@@ -412,8 +421,13 @@ app.post('/api/send', wrap(async (req, res) => {
     if (/Blockhash not found|block height exceeded/i.test(m)) throw httpErr(400, 'That took too long to sign. Try again.');
     throw httpErr(400, 'The network rejected the transaction: ' + m.replace(/\s+/g, ' ').slice(0, 180));
   }
-  const bh = await connection.getLatestBlockhash('confirmed');
-  const conf = await connection.confirmTransaction({ signature: sig, ...bh }, 'confirmed').catch(() => null);
+  // Wait for it to land by asking for its status, so whatever is built next sees the result.
+  let conf = null;
+  for (let i = 0; i < 40 && !conf; i++) {
+    await new Promise((ok) => setTimeout(ok, i < 6 ? 400 : 800));
+    const st = (await connection.getSignatureStatuses([sig]).catch(() => null))?.value?.[0];
+    if (st && (st.err || st.confirmationStatus === 'confirmed' || st.confirmationStatus === 'finalized')) conf = { value: { err: st.err } };
+  }
   if (conf?.value?.err) throw httpErr(400, 'The transaction failed on-chain. Nothing was taken beyond the network fee.');
   const mint = req.body?.kind === 'launch' && db.coins[req.body?.mint];
   if (mint && conf) { mint.live = true; mint.launchTx = sig; save(); }
