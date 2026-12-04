@@ -19,7 +19,20 @@ import Docs from './pages/Docs';
 
 const Cfg = createContext<Config | null>(null);
 export const useConfig = () => useContext(Cfg);
-export const Logo = () => <Link to="/" className="logo" aria-label="Doe"><i />DOE</Link>;
+// The mark: a default profile picture with its eyes behind a strip of ciphertext that keeps changing.
+export const Mark = ({ size = 32 }: { size?: number }) => (
+  <svg className="mark" viewBox="0 0 512 512" width={size} height={size} aria-hidden="true">
+    <defs><clipPath id="mk"><rect width="512" height="512" rx="116" /></clipPath><linearGradient id="mkg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor="#c2ffdc" /><stop offset="1" stopColor="#7fe8b0" /></linearGradient></defs>
+    <g clipPath="url(#mk)">
+      <rect width="512" height="512" fill="#0a1110" />
+      <circle cx="256" cy="203" r="96" fill="url(#mkg)" />
+      <path d="M84 512C84 392 160 326 256 326s172 66 172 186z" fill="url(#mkg)" />
+      <rect x="124" y="174" width="264" height="58" rx="6" fill="#060808" stroke="#9dffc8" strokeWidth="8" />
+      {[[150, 34], [192, 18], [218, 46], [272, 22], [302, 30], [340, 22]].map(([x, w], i) => <rect key={i} className="mark-bit" x={x} y="196" width={w} height="14" fill="#9dffc8" style={{ animationDelay: `${i * -0.37}s` }} />)}
+    </g>
+  </svg>
+);
+export const Logo = () => <Link to="/" className="logo" aria-label="Doe"><Mark />DOE</Link>;
 
 function Shell() {
   const [cfg, setCfg] = useState<Config | null>(null);

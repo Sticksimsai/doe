@@ -495,3 +495,12 @@ a.tilt { display: block; text-decoration: none; }
 .hero { overflow: visible; } main { overflow-x: clip; }
 @media (max-width: 640px) { .wavefield { inset: -20px 0 0; width: 100%; height: calc(100% + 20px); } }
 @media (max-width: 640px) { .hero-go input { flex: none; } .pop.p1 { top: 2%; } .pop.p2 { top: 9%; } .stage { height: 400px; padding-top: 40px; } }
+
+/* the mark */
+.logo { gap: 10px; }
+.mark { display: block; border-radius: 22%; box-shadow: 0 0 0 1px rgba(157,255,200,.35), 0 0 22px -4px rgba(157,255,200,.5); transition: transform .3s var(--ease); }
+.logo:hover .mark { transform: rotate(-6deg) scale(1.06); }
+.mark-bit { animation: bit 1.9s steps(1) infinite; }
+@keyframes bit { 0%, 100% { opacity: 1; } 30% { opacity: .35; } 55% { opacity: 1; } 70% { opacity: .15; } 85% { opacity: .7; } }
+.dcard-brand { gap: 8px; } .dcard-brand svg { display: block; }
+@media (max-width: 640px) { .logo .mark { width: 28px; height: 28px; } }
