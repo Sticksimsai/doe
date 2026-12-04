@@ -20,7 +20,7 @@ import Docs from './pages/Docs';
 const Cfg = createContext<Config | null>(null);
 export const useConfig = () => useContext(Cfg);
 // The mark: a default profile picture, out of focus.
-export const Mark = ({ size = 32 }: { size?: number }) => <img className="mark" src="/logo-96.png" width={size} height={size} alt="" />;
+export const Mark = ({ size = 32 }: { size?: number }) => <img className="mark" src="/logo-96.png?v=2" width={size} height={size} alt="" />;
 export const Logo = () => <Link to="/" className="logo" aria-label="Doe"><Mark />DOE</Link>;
 
 function Shell() {
