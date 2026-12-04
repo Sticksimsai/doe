@@ -132,9 +132,11 @@ export function DoeSetup({ existing, close, onReady }: { existing?: Doe | null; 
   const [agree, setAgree] = useState(false);
   const [show, setShow] = useState(false);
   const [err, setErr] = useState('');
+  const [making, setMaking] = useState(false);
   const make = () => {
     if (!D.storageWorks()) return setErr('This browser is blocking storage (private mode?), so a disposable wallet cannot be kept here.');
-    try { setD(D.create()); setPhase('backup'); } catch (e: any) { setErr(e.message); }
+    setMaking(true);
+    window.setTimeout(() => { try { setD(D.create()); setPhase('backup'); } catch (e: any) { setErr(e.message); } finally { setMaking(false); } }, still() ? 0 : 900);
   };
   const step = phase === 'intro' ? 0 : phase === 'backup' ? 1 : 2;
   return (
@@ -150,7 +152,8 @@ export function DoeSetup({ existing, close, onReady }: { existing?: Doe | null; 
             <li>Its key stays in this browser. Doe's server never sees it.</li>
           </ul>
           {err && <p className="msg">{err}</p>}
-          <button className="btn primary full" onClick={make}>Create a Doe</button>
+          {making && <div className="keygen"><span className="label">Generating a keypair in this browser</span><Enc n={32} /><i /></div>}
+          <button className="btn primary full" disabled={making} onClick={make}>{making ? 'Generating…' : 'Create a Doe'}</button>
         </>)}
         {phase === 'backup' && d && (<>
           <h3>Save the backup</h3>
@@ -163,7 +166,8 @@ export function DoeSetup({ existing, close, onReady }: { existing?: Doe | null; 
         </>)}
         {phase === 'ready' && d && (<>
           <h3>{d.label} is ready</h3>
-          <p><span className="mono">{short(d.address, 6)}</span> is your disposable wallet. Load it with SOL when you buy or launch, and withdraw whenever you like.</p>
+          <div className="seal"><svg viewBox="0 0 48 48" width="44" height="44"><circle cx="24" cy="24" r="22" /><path d="M14 25l7 7 13-15" pathLength={1} /></svg><span className="mono"><Cipher text={short(d.address, 6)} once /></span></div>
+          <p>This is your disposable wallet. Load it with SOL when you buy or launch, and withdraw whenever you like.</p>
           <button className="btn primary full" onClick={() => { onReady?.({ ...d, backedUp: true }); close(); }}>Done</button>
         </>)}
       </div>
@@ -249,4 +253,68 @@ export function CipherField() {
     return () => clearInterval(t);
   }, []);
   return <div className="field-bg" aria-hidden="true"><pre>{rows.join('\n')}</pre></div>;
+}
+
+/* ── motion ── */
+/** Fades and lifts its children in the first time they scroll into view. */
+export function Reveal({ children, delay = 0, as: Tag = 'div', className = '' }: { children: React.ReactNode; delay?: number; as?: any; className?: string }) {
+  const ref = useRef<HTMLElement>(null);
+  const [seen, setSeen] = useState(false);
+  useEffect(() => {
+    const el = ref.current; if (!el) return;
+    if (still() || !('IntersectionObserver' in window)) { setSeen(true); return; }
+    const io = new IntersectionObserver(([e]) => { if (e.isIntersecting) { setSeen(true); io.disconnect(); } }, { threshold: 0.12 });
+    io.observe(el); return () => io.disconnect();
+  }, []);
+  return <Tag ref={ref} className={`reveal ${seen ? 'in' : ''} ${className}`} style={{ transitionDelay: `${delay}ms` }}>{children}</Tag>;
+}
+
+/** A figure that scrambles briefly whenever it changes. */
+export function Num({ value }: { value: string }) {
+  const [shown, setShown] = useState(value);
+  const prev = useRef(value);
+  useEffect(() => {
+    if (prev.current === value || still()) { setShown(value); prev.current = value; return; }
+    prev.current = value;
+    let i = 0;
+    const t = setInterval(() => {
+      i++;
+      if (i > 7) { setShown(value); clearInterval(t); return; }
+      setShown(value.replace(/[0-9]/g, (d, idx) => (idx < (i / 7) * value.length ? d : String((Math.random() * 10) | 0))));
+    }, 45);
+    return () => clearInterval(t);
+  }, [value]);
+  return <span className="num-s">{shown}</span>;
+}
+
+/** Cards light up under the pointer. One listener for the whole page. */
+export function useSpotlight() {
+  useEffect(() => {
+    if (still()) return;
+    const move = (e: PointerEvent) => {
+      const el = (e.target as HTMLElement).closest?.('.card, .dossier, .steps > div, fieldset') as HTMLElement | null;
+      if (!el) return;
+      const r = el.getBoundingClientRect();
+      el.style.setProperty('--mx', `${e.clientX - r.left}px`); el.style.setProperty('--my', `${e.clientY - r.top}px`);
+    };
+    window.addEventListener('pointermove', move, { passive: true });
+    return () => window.removeEventListener('pointermove', move);
+  }, []);
+}
+
+/** Main wallet → Doe → Pump.fun, drawn as it happens. `stage` 0 idle loop, 1 loading the Doe, 2 the Doe acting, 3 done. */
+export function Relay({ stage = 0, compact = false, doeLabel = 'Doe' }: { stage?: 0 | 1 | 2 | 3; compact?: boolean; doeLabel?: string }) {
+  const [auto, setAuto] = useState(1);
+  useEffect(() => { if (stage !== 0 || still()) return; const t = setInterval(() => setAuto((a) => (a % 3) + 1), 2600); return () => clearInterval(t); }, [stage]);
+  const s = stage || auto;
+  return (
+    <div className={`relay s${s} ${compact ? 'compact' : ''}`} aria-hidden="true">
+      <div className={`r-node ${s >= 1 ? 'lit' : ''}`}><span className="r-k">Main wallet</span><Enc n={compact ? 6 : 8} group={0} /><em>signs one transfer</em></div>
+      <div className={`r-wire ${s === 1 ? 'run' : s > 1 ? 'done' : ''}`}><i /><i /><i /><span>SOL</span></div>
+      <div className={`r-node mid ${s >= 2 ? 'lit' : ''}`}><span className="r-k">{doeLabel}</span><b>disposable</b><em>signs the trade</em></div>
+      <div className={`r-wire ${s === 2 ? 'run' : s > 2 ? 'done' : ''}`}><i /><i /><i /><span>trade</span></div>
+      <div className={`r-node ${s >= 3 ? 'lit' : ''}`}><span className="r-k">Pump.fun</span><b>the coin</b><em>never meets your wallet</em></div>
+      <div className="r-wall"><span>your main wallet stays behind this line</span></div>
+    </div>
+  );
 }

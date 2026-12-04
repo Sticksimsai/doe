@@ -5,7 +5,7 @@ import { useWalletModal } from '@solana/wallet-adapter-react-ui';
 import { api, ago, qty, short, sol, solscan, usd, signAndSend } from '../api';
 import * as D from '../disposable';
 import type { Doe, Balances } from '../disposable';
-import { Cipher, Copy, DoeSetup, Out, Thumb, useDoes } from '../ui';
+import { Cipher, Copy, DoeSetup, Num, Out, Thumb, useDoes } from '../ui';
 
 function DoeCard({ d, main, needMain }: { d: Doe; main: string | null; needMain: () => void }) {
   const { signTransaction } = useWallet();
@@ -44,9 +44,9 @@ function DoeCard({ d, main, needMain }: { d: Doe; main: string | null; needMain:
         <span className={d.backedUp ? 'tag ok' : 'tag warn'}>{d.backedUp ? 'Backed up' : 'Not backed up'}</span>
       </div>
       <div className="dw-bals">
-        <div><span>SOL</span><b>{bal ? sol(bal.sol) : '…'}</b></div>
+        <div><span>SOL</span><b>{bal ? <Num value={sol(bal.sol)} /> : '…'}</b></div>
         <div><span>Coins held</span><b>{bal ? bal.tokens.length : '…'}</b></div>
-        <div><span>Worth about</span><b>{worth === null ? '…' : usd(worth, worth >= 100 ? 0 : 2)}</b></div>
+        <div><span>Worth about</span><b>{worth === null ? '…' : <Num value={usd(worth, worth >= 100 ? 0 : 2)} />}</b></div>
       </div>
       {!!bal?.tokens.length && (
         <ul className="dw-tokens">

@@ -5,7 +5,7 @@ import { useWalletModal } from '@solana/wallet-adapter-react-ui';
 import { api, compact, price, qty, short, sol, solscan, usd, signAndSend, type CoinInfo } from '../api';
 import * as D from '../disposable';
 import type { Balances } from '../disposable';
-import { Cipher, Copy, DoeSetup, Out, Thumb, ensureFunded, useActiveDoe } from '../ui';
+import { Cipher, Copy, DoeSetup, Num, Out, Relay, Thumb, ensureFunded, useActiveDoe } from '../ui';
 import { useConfig } from '../main';
 
 const BUFFER = 0.01; // SOL kept aside for the coin's token account and network fees
@@ -88,9 +88,9 @@ export default function Coin() {
           </div>
           {!coin.isPump && <p className="msg" style={{ marginTop: 14 }}>This does not look like a Pump.fun coin. Trading it from here may not work.</p>}
           <div className="stats">
-            <div><span>Market cap</span><b>{compact(coin.marketCap)}</b></div>
-            <div><span>Price</span><b>{price(coin.priceUsd)}</b></div>
-            <div><span>24h volume</span><b>{compact(coin.volume24h)}</b></div>
+            <div><span>Market cap</span><b><Num value={compact(coin.marketCap)} /></b></div>
+            <div><span>Price</span><b><Num value={price(coin.priceUsd)} /></b></div>
+            <div><span>24h volume</span><b><Num value={compact(coin.volume24h)} /></b></div>
             <div><span>24h change</span><b className={coin.change24h === null ? '' : coin.change24h >= 0 ? 'up' : 'down'}>{coin.change24h === null ? '—' : `${coin.change24h >= 0 ? '+' : ''}${coin.change24h.toFixed(1)}%`}</b></div>
           </div>
           {coin.onCurve && coin.progress !== null && (<>
@@ -149,6 +149,7 @@ export default function Coin() {
           <button className="btn primary full" disabled={busy || (ready && side === 'buy' && !a) || (ready && side === 'sell' && !held)} onClick={trade}>
             {busy ? 'Working…' : !doe ? 'Create a Doe to trade' : !doe.backedUp ? 'Back up your Doe to trade' : label}
           </button>
+          {(busy || msg?.ok) && <Relay compact stage={msg?.ok && !busy ? 3 : /Approve/.test(step) ? 1 : /Buying|Selling/.test(step) ? 2 : 1} doeLabel={doe?.label} />}
           {step && <p className="step-line"><i className="dot" />{step}</p>}
           {msg && <p className={msg.ok ? 'msg ok' : 'msg'}>{msg.text}</p>}
           <p className="small muted" style={{ marginTop: 14 }}>Estimates ignore price impact and Pump.fun's own fee. Your main wallet is only asked to sign when the Doe needs more SOL.</p>

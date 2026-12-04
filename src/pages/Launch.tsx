@@ -5,7 +5,7 @@ import { useWallet } from '@solana/wallet-adapter-react';
 import { useWalletModal } from '@solana/wallet-adapter-react-ui';
 import { api, short, sol, signAndSend, usd } from '../api';
 import * as D from '../disposable';
-import { Cipher, DoeSetup, Enc, Thumb, ensureFunded, useActiveDoe } from '../ui';
+import { Cipher, DoeSetup, Enc, Relay, Thumb, ensureFunded, useActiveDoe } from '../ui';
 import { useConfig } from '../main';
 
 const LAUNCH_COST = 0.035; // SOL set aside for Pump.fun's creation cost, accounts and network fees
@@ -121,6 +121,7 @@ export default function Launch() {
           <button className="btn primary full" style={{ marginTop: 18 }} disabled={busy || uploading || (ready && missing.length > 0)} onClick={launch}>
             {busy ? 'Working…' : !doe ? 'Create a Doe to launch' : !doe.backedUp ? 'Back up your Doe to launch' : missing.length ? `Add ${missing.join(', ')}` : 'Launch from a Doe'}
           </button>
+          {busy && <Relay compact stage={/Approve/.test(step) ? 1 : /Launching/.test(step) ? 2 : 1} doeLabel={doe?.label} />}
           {step && <p className="step-line"><i className="dot" />{step}</p>}
           {err && <p className="msg">{err}</p>}
           <p className="small muted" style={{ marginTop: 14 }}>If the Doe is short of SOL, your main wallet is asked to send the difference first. Creator fees from Pump.fun are paid to the Doe, so keep its backup. <Link to="/how">How it works</Link></p>

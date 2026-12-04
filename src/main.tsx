@@ -9,7 +9,8 @@ import { createRoot } from 'react-dom/client';
 import { BrowserRouter, Routes, Route, NavLink, Link, useLocation } from 'react-router-dom';
 import { ConnectionProvider, WalletProvider } from '@solana/wallet-adapter-react';
 import { api, type Config } from './api';
-import { ConnectProvider, ConnectButton, CipherField, Enc } from './ui';
+import { ConnectProvider, ConnectButton, CipherField, Enc, useSpotlight } from './ui';
+import { compact, type FeedCoin } from './api';
 import Home from './pages/Home';
 import Coin from './pages/Coin';
 import Launch from './pages/Launch';
@@ -25,6 +26,9 @@ function Shell() {
   const { pathname } = useLocation();
   useEffect(() => { const load = () => api<Config>('/api/config').then(setCfg).catch(() => {}); load(); const t = setInterval(load, 60_000); return () => clearInterval(t); }, []);
   useEffect(() => { window.scrollTo(0, 0); }, [pathname]);
+  useSpotlight();
+  const [wire, setWire] = useState<FeedCoin[]>([]);
+  useEffect(() => { const load = () => api<{ fresh: FeedCoin[] }>('/api/feed').then((f) => setWire(f.fresh.slice(0, 16))).catch(() => {}); load(); const t = setInterval(load, 20_000); return () => clearInterval(t); }, []);
   return (
     <Cfg.Provider value={cfg}>
       <CipherField />
@@ -47,6 +51,12 @@ function Shell() {
         <span className="push">SOL <b>{cfg?.solUsd ? '$' + cfg.solUsd.toFixed(2) : '…'}</b></span>
         <span>Doe fee <b>{cfg ? (cfg.feeBps / 100).toFixed(1) + '%' : '…'}</b></span>
       </div></div>
+      {wire.length > 3 && (
+        <div className="wire" aria-label="New coins on Pump.fun"><div className="wire-track">
+          {[...wire, ...wire].map((c, i) => <Link key={i} to={`/coin/${c.mint}`}><b>${c.symbol}</b>{c.name}<i>{c.marketCapSol && cfg?.solUsd ? compact(c.marketCapSol * cfg.solUsd) : 'new'}</i></Link>)}
+        </div></div>
+      )}
+      <div className="scan" key={pathname} />
       <main>
         <Routes>
           <Route path="/" element={<Home />} />
