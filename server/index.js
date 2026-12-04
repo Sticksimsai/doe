@@ -7,7 +7,8 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import WebSocket from 'ws';
-import { Connection, PublicKey, Transaction, SystemProgram, VersionedTransaction, ComputeBudgetProgram } from '@solana/web3.js';
+import * as P from './pump.js';
+import { Connection, PublicKey, Keypair, Transaction, SystemProgram, VersionedTransaction, ComputeBudgetProgram } from '@solana/web3.js';
 import {
   TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID, getAssociatedTokenAddressSync,
   createAssociatedTokenAccountIdempotentInstruction, createTransferCheckedInstruction, createCloseAccountInstruction,
@@ -432,6 +433,43 @@ app.post('/api/send', wrap(async (req, res) => {
   const mint = req.body?.kind === 'launch' && db.coins[req.body?.mint];
   if (mint && conf) { mint.live = true; mint.launchTx = sig; save(); }
   res.json({ signature: sig, confirmed: !!conf });
+}));
+
+// ── Read-only checks: build a transaction and simulate it, never send ──────────────
+const pumpSdk = new P.OnlinePumpSdk(connection);
+const diag = (fn) => async (req, res) => { try { res.json(await fn(req.query)); } catch (e) { res.json({ threw: String(e?.message || e).slice(0, 600), name: e?.name }); } };
+app.get('/api/diag/quotes', diag(async () => {
+  const list = await pumpSdk.fetchSupportedQuoteMints();
+  const by = {}; for (const q of list) by[q.source] = (by[q.source] || 0) + 1;
+  return { count: list.length, by, hasPump: list.some((q) => q.mint.equals(P.PUMP_MINT)), first: list.slice(0, 12).map((q) => ({ mint: q.mint.toBase58(), source: q.source, ivq: q.initialVirtualQuoteReserves.toString() })) };
+}));
+app.get('/api/diag/route', diag(async (q) => {
+  const hops = await pumpSdk.resolveMultiHopRoute(String(q.path).split(',').map((x) => new PublicKey(x)), q.side === 'sell' ? 'sell' : 'buy');
+  const out = { hops: hops.map((h) => ({ venue: h.venue, base: h.baseMint.toBase58(), quote: h.quoteMint.toBase58() })) };
+  if (q.payer && q.amount) { try { out.amountOut = (await pumpSdk.simulateMultiHopSwap({ user: new PublicKey(q.payer), hops, side: q.side === 'sell' ? 'sell' : 'buy', amountIn: new P.BN(String(q.amount)) })).toString(); } catch (e) { out.simThrew = String(e?.message || e).slice(0, 500); } }
+  return out;
+}));
+app.get('/api/diag/create', diag(async (q) => {
+  const payer = new PublicKey(q.payer), mint = Keypair.generate().publicKey, quote = q.quote ? new PublicKey(q.quote) : P.SOL_MINT;
+  const r = await pumpSdk.resolveQuoteMint(quote);
+  const base = { mint, name: 'Diag', symbol: 'DIAG', uri: 'https://example.com/m.json', creator: payer, user: payer, mayhemMode: false, holderReward: q.hr !== '0',
+    ...(P.isSol(quote) ? {} : { quoteMint: r.mint, quoteTokenProgram: r.quoteTokenProgram, ...(r.pumpQuote ? { pumpQuote: r.pumpQuote.accounts } : {}) }) };
+  let ixs;
+  if (q.buy) {
+    const [global, feeConfig, quoteControl] = await Promise.all([pumpSdk.fetchGlobal(), pumpSdk.fetchFeeConfig(), pumpSdk.fetchQuoteControl()]);
+    const quoteAmount = new P.BN(String(q.buy));
+    const amount = P.getBuyTokenAmountFromSolAmount({ global, feeConfig, mintSupply: null, bondingCurve: null, amount: quoteAmount, quoteMint: P.isSol(quote) ? P.SOL_MINT : r.mint, quoteControl, ...(r.pumpQuote ? { pumpQuote: r.pumpQuote.curve } : {}) });
+    ixs = await P.PUMP_SDK.createV2AndBuyV2Instructions({ ...base, global, amount, quoteAmount, slippage: 10 });
+  } else ixs = [await P.PUMP_SDK.createV2Instruction(base)];
+  const sim = await P.simulate(connection, payer, [ComputeBudgetProgram.setComputeUnitLimit({ units: 600_000 }), ...ixs]);
+  return { source: r.source, decimals: r.decimals, program: r.quoteTokenProgram.toBase58(), ixs: ixs.length, ...sim };
+}));
+app.get('/api/diag/portal', diag(async (q) => {
+  const r = await fetch(PUMPPORTAL, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ publicKey: q.payer, action: q.side || 'buy', mint: q.mint, amount: q.side === 'sell' ? '100%' : Number(q.sol || 0.01), denominatedInSol: q.side === 'sell' ? 'false' : 'true', slippage: 25, priorityFee: 0.0005, pool: q.pool || 'auto' }) });
+  if (r.status !== 200) return { status: r.status, body: (await r.text()).slice(0, 200) };
+  const tx = VersionedTransaction.deserialize(Buffer.from(await r.arrayBuffer()));
+  const sim = await connection.simulateTransaction(tx, { sigVerify: false, replaceRecentBlockhash: true });
+  return { status: 200, err: sim.value.err, logs: (sim.value.logs || []).slice(-10) };
 }));
 
 // ── The site itself ──────────────────────────────────────────────────────
