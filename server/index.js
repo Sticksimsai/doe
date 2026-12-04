@@ -277,7 +277,7 @@ async function pumpportal(body) {
 app.post('/api/trade/build', wrap(async (req, res) => {
   const owner = pk(req.body?.owner, 'wallet'), mint = pk(req.body?.mint, 'coin address');
   const side = req.body?.side === 'sell' ? 'sell' : 'buy';
-  const slippage = Math.min(50, Math.max(1, Number(req.body?.slippage) || 10));
+  const slippage = Math.min(50, Math.max(1, Number(req.body?.slippage) || 25));
   let amount, denominatedInSol;
   if (side === 'buy') {
     amount = Number(req.body?.amount); denominatedInSol = 'true';
@@ -287,7 +287,7 @@ app.post('/api/trade/build', wrap(async (req, res) => {
     if (!pct) throw httpErr(400, 'Choose how much to sell');
     amount = `${pct}%`; denominatedInSol = 'false';
   }
-  const tx = await pumpportal({ publicKey: owner.toBase58(), action: side, mint: mint.toBase58(), amount, denominatedInSol, slippage, priorityFee: 0.0002, pool: 'auto' });
+  const tx = await pumpportal({ publicKey: owner.toBase58(), action: side, mint: mint.toBase58(), amount, denominatedInSol, slippage, priorityFee: 0.0005, pool: 'auto' });
   res.json({ txs: [tx] });
 }));
 
@@ -416,7 +416,7 @@ app.post('/api/send', wrap(async (req, res) => {
   try { sig = await connection.sendRawTransaction(raw, { skipPreflight: false, maxRetries: 5 }); }
   catch (e) {
     const logs = (e.logs || []).join(' '), m = String(e.message || '');
-    if (/slippage|TooMuchSolRequired|TooLittleSolReceived|0x1772|0x1773/i.test(logs + m)) throw httpErr(400, 'The price moved too far before your trade landed. Try again.');
+    if (/slippage|TooMuchSolRequired|TooLittleSolReceived|0x1772|0x1773/i.test(logs + m)) { console.error('send: slippage', m.slice(0, 160), logs.slice(-300)); throw httpErr(400, 'The price moved more than your slippage allows before the trade landed. Raise the slippage or try again.'); }
     if (/insufficient (lamports|funds)/i.test(logs + m)) throw httpErr(400, 'Not enough SOL in the wallet for this.');
     if (/Blockhash not found|block height exceeded/i.test(m)) throw httpErr(400, 'That took too long to sign. Try again.');
     throw httpErr(400, 'The network rejected the transaction: ' + m.replace(/\s+/g, ' ').slice(0, 180));

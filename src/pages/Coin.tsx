@@ -24,6 +24,8 @@ export default function Coin() {
   const [side, setSide] = useState<'buy' | 'sell'>('buy');
   const [amount, setAmount] = useState('');
   const [pct, setPct] = useState(100);
+  const [slip, setSlipRaw] = useState(() => { try { const v = Number(localStorage.getItem('doe.slippage')); return [10, 25, 50].includes(v) ? v : 25; } catch { return 25; } });
+  const setSlip = (v: number) => { setSlipRaw(v); try { localStorage.setItem('doe.slippage', String(v)); } catch {} };
   const [busy, setBusy] = useState(false);
   const [step, setStep] = useState('');
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
@@ -48,7 +50,7 @@ export default function Coin() {
         setStep('Checking the disposable wallet');
         await ensureFunded(doe!, a * (1 + feePct / 100) + BUFFER, { publicKey: publicKey?.toBase58() || null, sign: signTransaction, connect: () => setVisible(true) }, setStep);
         setStep(`Buying from ${doe!.label}, nothing to approve`);
-        const b = await api<{ txs: string[] }>('/api/trade/build', { owner: doe!.address, mint, side: 'buy', amount: a });
+        const b = await api<{ txs: string[] }>('/api/trade/build', { owner: doe!.address, mint, side: 'buy', amount: a, slippage: slip });
         const r = await signAndSend(b.txs, D.signer(doe!), { kind: 'trade', mint });
         await D.payFee(doe!, r.signature);
         setMsg({ ok: true, text: `Bought $${coin?.symbol || 'coin'}. It is held by ${doe!.label}.` }); setAmount('');
@@ -58,7 +60,7 @@ export default function Coin() {
         setStep('Checking the disposable wallet');
         await ensureFunded(doe!, 0, { publicKey: publicKey?.toBase58() || null, sign: signTransaction, connect: () => setVisible(true) }, setStep);
         setStep(`Selling from ${doe!.label}, nothing to approve`);
-        const b = await api<{ txs: string[] }>('/api/trade/build', { owner: doe!.address, mint, side: 'sell', percent: pct });
+        const b = await api<{ txs: string[] }>('/api/trade/build', { owner: doe!.address, mint, side: 'sell', percent: pct, slippage: slip });
         const r = await signAndSend(b.txs, D.signer(doe!), { kind: 'trade', mint });
         await D.payFee(doe!, r.signature);
         setMsg({ ok: true, text: `Sold ${pct}% of your $${coin?.symbol || 'coin'}. The SOL is in ${doe!.label}.` });
@@ -146,6 +148,7 @@ export default function Coin() {
             </div>
           </>)}
 
+          <div className="slip"><span>Slippage</span>{[10, 25, 50].map((v) => <button key={v} className={slip === v ? 'on' : ''} onClick={() => setSlip(v)}>{v}%</button>)}</div>
           <button className="btn primary full" disabled={busy || (ready && side === 'buy' && !a) || (ready && side === 'sell' && !held)} onClick={trade}>
             {busy ? 'Working…' : !doe ? 'Create a Doe to trade' : !doe.backedUp ? 'Back up your Doe to trade' : label}
           </button>
