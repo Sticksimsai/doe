@@ -342,7 +342,7 @@ export function DoeCard({ label = 'Doe 01', address, sol: bal, big = false, ghos
       {ghost && <div className="dcard ghost" aria-hidden="true" />}
       <div className="dcard">
         <div className="dcard-holo" />
-        <div className="dcard-top"><span className="dcard-chip"><i /><i /><i /></span><span className="dcard-brand"><svg viewBox="0 0 512 512" width="26" height="26" aria-hidden="true"><circle cx="256" cy="203" r="96" fill="#9dffc8" /><path d="M84 512C84 392 160 326 256 326s172 66 172 186z" fill="#9dffc8" /><rect x="124" y="174" width="264" height="58" rx="6" fill="#0b100f" stroke="#9dffc8" strokeWidth="14" /></svg>DOE</span></div>
+        <div className="dcard-top"><span className="dcard-chip"><i /><i /><i /></span><span className="dcard-brand"><img src="/logo-96.png" width="26" height="26" alt="" />DOE</span></div>
         <div className="dcard-num">{a ? <>{a.slice(0, 4)} <Enc n={4} group={0} /> <Enc n={4} group={0} /> {a.slice(-4)}</> : <><Enc n={4} group={0} /> <Enc n={4} group={0} /> <Enc n={4} group={0} /> <Enc n={4} group={0} /></>}</div>
         <div className="dcard-row">
           <div><span>Holder</span><b>{label}</b></div>
