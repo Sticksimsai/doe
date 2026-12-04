@@ -1,0 +1,132 @@
+import { useRef, useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
+import { Keypair } from '@solana/web3.js';
+import { useWallet } from '@solana/wallet-adapter-react';
+import { useWalletModal } from '@solana/wallet-adapter-react-ui';
+import { api, short, sol, signAndSend, usd } from '../api';
+import * as D from '../disposable';
+import { DoeSetup, Thumb, ensureFunded, useActiveDoe } from '../ui';
+import { useConfig } from '../main';
+
+const LAUNCH_COST = 0.035; // SOL set aside for Pump.fun's creation cost, accounts and network fees
+
+export default function Launch() {
+  const nav = useNavigate();
+  const cfg = useConfig();
+  const { publicKey, signTransaction } = useWallet();
+  const { setVisible } = useWalletModal();
+  const { all, doe, pick } = useActiveDoe();
+  const [f, setF] = useState({ name: '', symbol: '', description: '', twitter: '', telegram: '', website: '', devBuy: '' });
+  const [img, setImg] = useState<{ url: string; id: string } | null>(null);
+  const [uploading, setUploading] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [step, setStep] = useState('');
+  const [err, setErr] = useState('');
+  const [setup, setSetup] = useState(false);
+  const file = useRef<HTMLInputElement>(null);
+  const set = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => setF({ ...f, [k]: e.target.value });
+  const dev = Math.max(0, Number(f.devBuy) || 0);
+  const need = dev + LAUNCH_COST;
+  const missing = [!f.name.trim() && 'a name', !f.symbol.trim() && 'a ticker', !img && 'an image'].filter(Boolean) as string[];
+  const ready = !!doe && doe.backedUp;
+
+  async function onFile(e: React.ChangeEvent<HTMLInputElement>) {
+    const picked = e.target.files?.[0]; e.target.value = '';
+    if (!picked) return;
+    setUploading(true); setErr('');
+    try {
+      const body = new FormData(); body.append('file', picked);
+      const r = await fetch('/api/upload', { method: 'POST', body });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j.error || 'The image could not be uploaded. Try again.');
+      setImg(j);
+    } catch (e: any) { setErr(e.message); } finally { setUploading(false); }
+  }
+
+  async function launch() {
+    if (!ready) return setSetup(true);
+    setBusy(true); setErr('');
+    try {
+      setStep('Checking the disposable wallet');
+      await ensureFunded(doe!, need, { publicKey: publicKey?.toBase58() || null, sign: signTransaction, connect: () => setVisible(true) }, setStep);
+      const mint = Keypair.generate(); // the new coin's address, made here and used once
+      setStep('Preparing the coin');
+      const b = await api<{ txs: string[] }>('/api/launch/build', { owner: doe!.address, mint: mint.publicKey.toBase58(), ...f, imageId: img!.id, devBuy: dev });
+      setStep(`Launching from ${doe!.label}, nothing to approve`);
+      const r = await signAndSend(b.txs, [D.keySigner(mint), D.signer(doe!)], { kind: 'launch', mint: mint.publicKey.toBase58() });
+      if (dev > 0) await D.payFee(doe!, r.signature);
+      nav(`/coin/${mint.publicKey.toBase58()}`);
+    } catch (e: any) { setErr(e.message); } finally { setBusy(false); setStep(''); }
+  }
+
+  return (
+    <div className="wrap page">
+      <div className="page-head">
+        <div><span className="label">New file</span><h1>Launch a coin</h1><p>A real Pump.fun coin, created by a disposable wallet. The creator on record is the Doe, not you.</p></div>
+      </div>
+      <div className="launch-grid">
+        <div className="form">
+          <fieldset>
+            <legend>1 · The coin</legend>
+            <div className="form-top">
+              <button type="button" className="drop" onClick={() => file.current?.click()}>
+                {img ? <img src={img.url} alt="" /> : uploading ? 'Uploading…' : <>Add image<br />PNG, JPG, GIF</>}
+              </button>
+              <input ref={file} type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden onChange={onFile} />
+              <div className="form">
+                <div className="pair">
+                  <label className="field"><span>Name</span><input value={f.name} onChange={set('name')} maxLength={32} placeholder="Jane Doe" /></label>
+                  <label className="field"><span>Ticker</span><input value={f.symbol} onChange={(e) => setF({ ...f, symbol: e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '') })} maxLength={10} placeholder="JANE" /></label>
+                </div>
+                <label className="field"><span>Description (optional)</span><textarea value={f.description} onChange={set('description')} maxLength={500} placeholder="What is it?" /></label>
+              </div>
+            </div>
+          </fieldset>
+          <fieldset>
+            <legend>2 · Links (optional)</legend>
+            <div className="form">
+              <label className="field"><span>X</span><input value={f.twitter} onChange={set('twitter')} placeholder="x.com/yourcoin, or a tweet link" /></label>
+              <div className="pair" style={{ gridTemplateColumns: '1fr 1fr' }}>
+                <label className="field"><span>Telegram</span><input value={f.telegram} onChange={set('telegram')} placeholder="t.me/yourcoin" /></label>
+                <label className="field"><span>Website</span><input value={f.website} onChange={set('website')} placeholder="yourcoin.com" /></label>
+              </div>
+            </div>
+          </fieldset>
+          <fieldset>
+            <legend>3 · First buy (optional)</legend>
+            <p className="small muted" style={{ marginBottom: 12 }}>Buy some of your own coin in the same transaction as the launch, before anyone else can.</p>
+            <div className="amount"><input inputMode="decimal" placeholder="0" value={f.devBuy} onChange={(e) => setF({ ...f, devBuy: e.target.value.replace(/[^0-9.]/g, '') })} /><span>SOL</span></div>
+            <div className="presets">{['0', '0.5', '1', '3'].map((p) => <button key={p} className={(f.devBuy || '0') === p ? 'on' : ''} onClick={() => setF({ ...f, devBuy: p === '0' ? '' : p })}>{p === '0' ? 'None' : p}</button>)}</div>
+          </fieldset>
+        </div>
+
+        <aside className="card file">
+          <span className="label">Launch file</span>
+          <div className="file-prev">
+            <Thumb src={img?.url} name={f.symbol || f.name} />
+            <div style={{ minWidth: 0 }}><b>{f.name || 'Unnamed'}</b><span className="mono small muted">${f.symbol || 'TICKER'}</span></div>
+          </div>
+          <div className="kv">
+            <div><span>Creator on record</span><b>{doe ? `${doe.label} · ${short(doe.address)}` : 'a new Doe'}</b></div>
+            <div><span>Your main wallet</span><b><span className="bar" style={{ width: 96, height: 13 }}>.</span></b></div>
+            <div><span>Venue</span><b>Pump.fun</b></div>
+            <div><span>First buy</span><b>{dev ? `${sol(dev)} SOL` : 'none'}</b></div>
+            <div><span>The Doe needs</span><b>{sol(need)} SOL{cfg?.solUsd ? ` · ${usd(need * cfg.solUsd)}` : ''}</b></div>
+          </div>
+          {all.length > 1 && doe && (
+            <label className="field" style={{ marginTop: 14 }}><span>Launch from</span>
+              <select value={doe.address} onChange={(e) => pick(e.target.value)}>{all.map((d) => <option key={d.address} value={d.address}>{d.label} · {short(d.address)}</option>)}</select>
+            </label>
+          )}
+          <button className="btn primary full" style={{ marginTop: 18 }} disabled={busy || uploading || (ready && missing.length > 0)} onClick={launch}>
+            {busy ? 'Working…' : !doe ? 'Create a Doe to launch' : !doe.backedUp ? 'Back up your Doe to launch' : missing.length ? `Add ${missing.join(', ')}` : 'Launch from a Doe'}
+          </button>
+          {step && <p className="step-line"><i className="dot" />{step}</p>}
+          {err && <p className="msg">{err}</p>}
+          <p className="small muted" style={{ marginTop: 14 }}>If the Doe is short of SOL, your main wallet is asked to send the difference first. Creator fees from Pump.fun are paid to the Doe, so keep its backup. <Link to="/how">How it works</Link></p>
+        </aside>
+      </div>
+      {setup && <DoeSetup existing={doe && !doe.backedUp ? doe : null} close={() => setSetup(false)} onReady={(d) => pick(d.address)} />}
+    </div>
+  );
+}

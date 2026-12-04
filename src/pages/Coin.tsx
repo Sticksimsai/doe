@@ -1,0 +1,160 @@
+import { useCallback, useEffect, useState } from 'react';
+import { Link, useParams } from 'react-router-dom';
+import { useWallet } from '@solana/wallet-adapter-react';
+import { useWalletModal } from '@solana/wallet-adapter-react-ui';
+import { api, compact, price, qty, short, sol, solscan, usd, signAndSend, type CoinInfo } from '../api';
+import * as D from '../disposable';
+import type { Balances } from '../disposable';
+import { Copy, DoeSetup, Out, Thumb, ensureFunded, useActiveDoe } from '../ui';
+import { useConfig } from '../main';
+
+const BUFFER = 0.01; // SOL kept aside for the coin's token account and network fees
+
+export default function Coin() {
+  const { mint = '' } = useParams();
+  const cfg = useConfig();
+  const { publicKey, signTransaction } = useWallet();
+  const { setVisible } = useWalletModal();
+  const { all, doe, pick } = useActiveDoe();
+  const [coin, setCoin] = useState<CoinInfo | null>(null);
+  const [gone, setGone] = useState('');
+  const [bal, setBal] = useState<Balances | null>(null);
+  const [side, setSide] = useState<'buy' | 'sell'>('buy');
+  const [amount, setAmount] = useState('');
+  const [pct, setPct] = useState(100);
+  const [busy, setBusy] = useState(false);
+  const [step, setStep] = useState('');
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [setup, setSetup] = useState(false);
+
+  const load = useCallback(() => api<CoinInfo>(`/api/coin/${mint}`).then((c) => { setCoin(c); setGone(''); }).catch((e) => setGone(e.message)), [mint]);
+  useEffect(() => { setCoin(null); load(); const t = setInterval(load, 10_000); return () => clearInterval(t); }, [load]);
+  const loadBal = useCallback(() => { if (doe) D.balances(doe.address).then(setBal).catch(() => {}); else setBal(null); }, [doe?.address]);
+  useEffect(() => { setBal(null); loadBal(); const t = setInterval(loadBal, 15_000); return () => clearInterval(t); }, [loadBal]);
+
+  const held = bal?.tokens.find((t) => t.mint === mint)?.amount || 0;
+  const a = Number(amount) || 0;
+  const feePct = (cfg?.feeBps ?? 0) / 100;
+  const ready = !!doe && doe.backedUp;
+
+  async function trade() {
+    if (!ready) return setSetup(true);
+    setBusy(true); setMsg(null);
+    try {
+      if (side === 'buy') {
+        if (!(a > 0)) throw new Error('Enter an amount in SOL.');
+        setStep('Checking the disposable wallet');
+        await ensureFunded(doe!, a * (1 + feePct / 100) + BUFFER, { publicKey: publicKey?.toBase58() || null, sign: signTransaction, connect: () => setVisible(true) }, setStep);
+        setStep(`Buying from ${doe!.label}, nothing to approve`);
+        const b = await api<{ txs: string[] }>('/api/trade/build', { owner: doe!.address, mint, side: 'buy', amount: a });
+        const r = await signAndSend(b.txs, D.signer(doe!), { kind: 'trade', mint });
+        await D.payFee(doe!, r.signature);
+        setMsg({ ok: true, text: `Bought $${coin?.symbol || 'coin'}. It is held by ${doe!.label}.` }); setAmount('');
+      } else {
+        if (!(held > 0)) throw new Error('This disposable wallet does not hold any of this coin.');
+        setStep('Checking the disposable wallet');
+        await ensureFunded(doe!, 0, { publicKey: publicKey?.toBase58() || null, sign: signTransaction, connect: () => setVisible(true) }, setStep);
+        setStep(`Selling from ${doe!.label}, nothing to approve`);
+        const b = await api<{ txs: string[] }>('/api/trade/build', { owner: doe!.address, mint, side: 'sell', percent: pct });
+        const r = await signAndSend(b.txs, D.signer(doe!), { kind: 'trade', mint });
+        await D.payFee(doe!, r.signature);
+        setMsg({ ok: true, text: `Sold ${pct}% of your $${coin?.symbol || 'coin'}. The SOL is in ${doe!.label}.` });
+      }
+    } catch (e: any) { setMsg({ ok: false, text: e.message }); }
+    finally { setBusy(false); setStep(''); loadBal(); load(); }
+  }
+
+  if (gone && !coin) return <div className="wrap page"><h2>No coin on file</h2><p className="muted" style={{ margin: '12px 0 20px' }}>{gone}. Check the address and try again.</p><Link to="/" className="btn">Back</Link></div>;
+  if (!coin) return <div className="wrap page"><p className="muted">Pulling the file…</p></div>;
+  const label = side === 'buy' ? `Buy $${coin.symbol || 'coin'}` : `Sell ${pct}% of $${coin.symbol || 'coin'}`;
+
+  return (
+    <div className="wrap page">
+      <div className="coin-grid">
+        <section>
+          <div className="coin-head">
+            <Thumb src={coin.image} name={coin.symbol || coin.name} />
+            <div style={{ minWidth: 0 }}>
+              <h1>{coin.name}</h1>
+              <div className="sub">
+                <span>${coin.symbol}</span>
+                <span className={coin.onCurve ? 'tag hl' : 'tag'}>{coin.onCurve ? 'On the Pump.fun curve' : coin.graduated ? 'Graduated' : coin.dex || 'Listed'}</span>
+                {coin.viaDoe && <span className="tag ok">Launched with Doe</span>}
+                <Copy text={coin.mint}>{short(coin.mint, 5)}</Copy>
+                <a className="link out" href={`https://pump.fun/coin/${coin.mint}`} target="_blank" rel="noreferrer">Pump.fun <Out /></a>
+                <a className="link out" href={solscan(coin.mint, 'token')} target="_blank" rel="noreferrer">Solscan <Out /></a>
+              </div>
+            </div>
+          </div>
+          {!coin.isPump && <p className="msg" style={{ marginTop: 14 }}>This does not look like a Pump.fun coin. Trading it from here may not work.</p>}
+          <div className="stats">
+            <div><span>Market cap</span><b>{compact(coin.marketCap)}</b></div>
+            <div><span>Price</span><b>{price(coin.priceUsd)}</b></div>
+            <div><span>24h volume</span><b>{compact(coin.volume24h)}</b></div>
+            <div><span>24h change</span><b className={coin.change24h === null ? '' : coin.change24h >= 0 ? 'up' : 'down'}>{coin.change24h === null ? '—' : `${coin.change24h >= 0 ? '+' : ''}${coin.change24h.toFixed(1)}%`}</b></div>
+          </div>
+          {coin.onCurve && coin.progress !== null && (<>
+            <div className="row between small" style={{ marginBottom: 6 }}><span className="label">Bonding curve</span><span className="mono">{Math.round(coin.progress * 100)}% to graduation</span></div>
+            <div className="prog"><i style={{ width: `${Math.round(coin.progress * 100)}%` }} /></div>
+          </>)}
+          <div className="chart">
+            {coin.pair
+              ? <iframe title="Price chart" src={`https://dexscreener.com/solana/${coin.pair}?embed=1&theme=dark&trades=0&info=0`} loading="lazy" />
+              : <div className="chart-none">This coin is too new for a chart. It usually appears within a few minutes of the first trades.</div>}
+          </div>
+          {coin.description && <p className="muted" style={{ marginTop: 16, maxWidth: 680 }}>{coin.description}</p>}
+        </section>
+
+        <aside className="card trade">
+          <div className="tabs" role="tablist">
+            <button className={side === 'buy' ? 'on' : ''} onClick={() => { setSide('buy'); setMsg(null); }}>Buy</button>
+            <button className={side === 'sell' ? 'on' : ''} onClick={() => { setSide('sell'); setMsg(null); }}>Sell</button>
+          </div>
+          {doe ? (
+            <div className="who">
+              <div className="row between">
+                <span className="label">Trading as</span>
+                {all.length > 1
+                  ? <select value={doe.address} onChange={(e) => pick(e.target.value)} style={{ width: 'auto' }}>{all.map((d) => <option key={d.address} value={d.address}>{d.label} · {short(d.address)}</option>)}</select>
+                  : <b className="mono" style={{ fontSize: 13 }}>{doe.label} · {short(doe.address)}</b>}
+              </div>
+              <div className="row between"><span className="muted">Holds</span><span className="mono" style={{ fontSize: 12.5 }}>{bal ? `${sol(bal.sol)} SOL · ${qty(held)} $${coin.symbol}` : '…'}</span></div>
+              <div className="row between"><Link to="/wallets" className="link">Manage</Link>{!doe.backedUp && <button className="link" onClick={() => setSetup(true)}>Back it up to use it</button>}</div>
+            </div>
+          ) : (
+            <div className="who"><p className="small muted">Trades here are made by a disposable wallet, not your main one. Create a Doe to start.</p></div>
+          )}
+
+          {side === 'buy' ? (<>
+            <label className="field"><span>You pay</span>
+              <div className="amount"><input inputMode="decimal" placeholder="0.0" value={amount} onChange={(e) => setAmount(e.target.value.replace(/[^0-9.]/g, ''))} /><span>SOL</span></div>
+            </label>
+            <div className="presets">{['0.1', '0.5', '1', '2'].map((p) => <button key={p} className={amount === p ? 'on' : ''} onClick={() => setAmount(p)}>{p}</button>)}</div>
+            <div className="est">
+              <div><span>You get about</span><b>{a && coin.priceSol ? `${qty(a / coin.priceSol)} $${coin.symbol}` : '—'}</b></div>
+              <div><span>Worth</span><b>{a && coin.solUsd ? usd(a * coin.solUsd) : '—'}</b></div>
+              <div><span>Doe fee</span><b>{feePct ? `${feePct.toFixed(1)}%${a ? ` · ${sol(a * feePct / 100, 4)} SOL` : ''}` : 'none'}</b></div>
+            </div>
+          </>) : (<>
+            <label className="field"><span>You sell</span>
+              <div className="amount"><input readOnly value={held ? qty(held * pct / 100) : '0'} /><span>${coin.symbol}</span></div>
+            </label>
+            <div className="presets">{[25, 50, 75, 100].map((p) => <button key={p} className={pct === p ? 'on' : ''} onClick={() => setPct(p)}>{p}%</button>)}</div>
+            <div className="est">
+              <div><span>You get about</span><b>{held && coin.priceSol ? `${sol(held * pct / 100 * coin.priceSol)} SOL` : '—'}</b></div>
+              <div><span>Doe fee</span><b>{feePct ? `${feePct.toFixed(1)}%` : 'none'}</b></div>
+            </div>
+          </>)}
+
+          <button className="btn primary full" disabled={busy || (ready && side === 'buy' && !a) || (ready && side === 'sell' && !held)} onClick={trade}>
+            {busy ? 'Working…' : !doe ? 'Create a Doe to trade' : !doe.backedUp ? 'Back up your Doe to trade' : label}
+          </button>
+          {step && <p className="step-line"><i className="dot" />{step}</p>}
+          {msg && <p className={msg.ok ? 'msg ok' : 'msg'}>{msg.text}</p>}
+          <p className="small muted" style={{ marginTop: 14 }}>Estimates ignore price impact and Pump.fun's own fee. Your main wallet is only asked to sign when the Doe needs more SOL.</p>
+        </aside>
+      </div>
+      {setup && <DoeSetup existing={doe && !doe.backedUp ? doe : null} close={() => setSetup(false)} onReady={(d) => pick(d.address)} />}
+    </div>
+  );
+}

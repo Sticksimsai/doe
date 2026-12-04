@@ -1,0 +1,363 @@
+// Doe: a launchpad for Pump.fun coins where a disposable wallet does the launching and trading.
+// The server never holds a key. It builds unsigned transactions, relays signed ones, and reads public data.
+import express from 'express';
+import multer from 'multer';
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import WebSocket from 'ws';
+import { Connection, PublicKey, Transaction, SystemProgram, VersionedTransaction, ComputeBudgetProgram } from '@solana/web3.js';
+import {
+  TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID, getAssociatedTokenAddressSync,
+  createAssociatedTokenAccountIdempotentInstruction, createTransferCheckedInstruction, createCloseAccountInstruction,
+} from '@solana/spl-token';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const PORT = Number(process.env.PORT || 10000);
+const RPC_URL = process.env.RPC_URL || 'https://api.mainnet-beta.solana.com';
+const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, '..', '.data');
+const PUBLIC_URL = (process.env.PUBLIC_URL || '').replace(/\/$/, '');
+const PINATA_JWT = process.env.PINATA_JWT || '';
+// Doe's own fee: a plain SOL transfer from the disposable wallet after each trade. Off until FEE_WALLET is set.
+const FEE_BPS = Math.min(100, Math.max(0, Number(process.env.FEE_BPS ?? 20)));
+let FEE_WALLET = null;
+try { if (process.env.FEE_WALLET) FEE_WALLET = new PublicKey(process.env.FEE_WALLET); } catch { console.error('FEE_WALLET is not a valid address'); }
+
+const PUMP_PROGRAM = new PublicKey('6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P');
+const WSOL = 'So11111111111111111111111111111111111111112';
+const PUMPPORTAL = 'https://pumpportal.fun/api/trade-local';
+const SOL_LOW = 0.006 * 1e9;        // below this a disposable wallet is topped up for fees and account rent
+const SOL_TOPUP = 0.012 * 1e9;
+
+const connection = new Connection(RPC_URL, 'confirmed');
+fs.mkdirSync(path.join(DATA_DIR, 'media'), { recursive: true });
+const DB_FILE = path.join(DATA_DIR, 'db.json');
+let db = { coins: {}, feesCharged: 0 };
+try { db = { ...db, ...JSON.parse(fs.readFileSync(DB_FILE, 'utf8')) }; } catch {}
+let saveTimer = null;
+const save = () => { clearTimeout(saveTimer); saveTimer = setTimeout(() => fs.writeFile(DB_FILE, JSON.stringify(db), () => {}), 300); };
+
+function httpErr(status, message) { const e = new Error(message); e.status = status; return e; }
+const pk = (s, name = 'address') => { try { return new PublicKey(String(s)); } catch { throw httpErr(400, `Invalid ${name}`); } };
+const wrap = (fn) => (req, res) => fn(req, res).catch((e) => {
+  if (!e.status || e.status >= 500) console.error(req.path, e?.message || e);
+  res.status(e.status || 500).json({ error: e.status ? e.message : 'Something went wrong. Try again.' });
+});
+const baseUrl = (req) => PUBLIC_URL || `${req.protocol}://${req.get('host')}`;
+const getJson = async (url, ms = 8000, init = {}) => {
+  const r = await fetch(url, { signal: AbortSignal.timeout(ms), headers: { accept: 'application/json' }, ...init });
+  if (!r.ok) throw new Error(`${r.status} from ${new URL(url).host}`);
+  return r.json();
+};
+const cached = (ttl) => { const m = new Map(); return async (key, fn) => {
+  const hit = m.get(key); if (hit && Date.now() - hit.at < ttl) return hit.v;
+  const v = await fn(); m.set(key, { at: Date.now(), v }); if (m.size > 3000) m.delete(m.keys().next().value); return v;
+}; };
+async function legacyTx(tx, feePayer, priority = true) {
+  const { blockhash } = await connection.getLatestBlockhash('confirmed');
+  if (priority) tx.instructions.unshift(ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 50_000 }));
+  tx.feePayer = feePayer; tx.recentBlockhash = blockhash;
+  return tx.serialize({ requireAllSignatures: false, verifySignatures: false }).toString('base64');
+}
+
+const app = express();
+app.set('trust proxy', true);
+app.use(express.json({ limit: '2mb' }));
+app.get('/healthz', (_q, r) => r.send('ok'));
+
+// ── Market data ───────────────────────────────────────────────────────
+const solCache = cached(60_000), dexCache = cached(12_000), metaCache = cached(6 * 3600_000), curveCache = cached(5_000);
+const solUsd = () => solCache('sol', async () => {
+  const d = await getJson(`https://api.dexscreener.com/latest/dex/tokens/${WSOL}`);
+  const p = (d.pairs || []).filter((x) => x.chainId === 'solana' && x.baseToken?.address === WSOL && /USDC|USDT/.test(x.quoteToken?.symbol || ''))
+    .sort((a, b) => (b.liquidity?.usd || 0) - (a.liquidity?.usd || 0))[0];
+  return Number(p?.priceUsd) || 0;
+}).catch(() => 0);
+
+// Name, ticker and picture of any token, from the RPC's asset index when it has one (Helius does).
+const tokenMeta = (mint) => metaCache(mint, async () => {
+  const known = db.coins[mint] || feed.find((c) => c.mint === mint);
+  try {
+    const r = await getJson(RPC_URL, 6000, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'getAsset', params: { id: mint } }) });
+    const c = r?.result?.content;
+    if (c?.metadata?.name) return { name: c.metadata.name, symbol: c.metadata.symbol || '', image: c.links?.image || c.files?.[0]?.uri || known?.image || '', description: c.metadata.description || '' };
+  } catch {}
+  if (known) return { name: known.name, symbol: known.symbol, image: known.image || '', description: known.description || '' };
+  return null;
+});
+
+// The Pump.fun bonding curve account for a coin: price and how far it is from graduating.
+const curveOf = (mint) => curveCache(mint, async () => {
+  const [pda] = PublicKey.findProgramAddressSync([Buffer.from('bonding-curve'), new PublicKey(mint).toBuffer()], PUMP_PROGRAM);
+  const acc = await connection.getAccountInfo(pda);
+  if (!acc || acc.data.length < 49) return null;
+  const d = acc.data, u64 = (o) => Number(d.readBigUInt64LE(o));
+  const vTok = u64(8) / 1e6, vSol = u64(16) / 1e9, realTok = u64(24) / 1e6, realSol = u64(32) / 1e9, supply = u64(40) / 1e6;
+  const complete = d[48] === 1;
+  return { priceSol: vTok ? vSol / vTok : 0, supply: supply || 1e9, realSol, complete, progress: complete ? 1 : Math.min(1, Math.max(0, 1 - realTok / 793_100_000)) };
+}).catch(() => null);
+
+const coinInfo = (mint) => dexCache(mint, async () => {
+  const [dex, curve, meta, sol] = await Promise.all([
+    getJson(`https://api.dexscreener.com/latest/dex/tokens/${mint}`).catch(() => null), curveOf(mint), tokenMeta(mint), solUsd(),
+  ]);
+  const pair = (dex?.pairs || []).filter((p) => p.chainId === 'solana' && p.baseToken?.address === mint).sort((a, b) => (b.liquidity?.usd || 0) - (a.liquidity?.usd || 0))[0];
+  if (!pair && !curve && !meta) return null;
+  const priceSol = curve && !curve.complete ? curve.priceSol : Number(pair?.priceNative) || curve?.priceSol || 0;
+  const priceUsd = Number(pair?.priceUsd) || priceSol * sol;
+  const own = db.coins[mint];
+  return {
+    mint, name: meta?.name || pair?.baseToken?.name || 'Unknown coin', symbol: meta?.symbol || pair?.baseToken?.symbol || '',
+    image: meta?.image || pair?.info?.imageUrl || '', description: meta?.description || '',
+    priceSol, priceUsd, marketCap: Number(pair?.marketCap || pair?.fdv) || priceUsd * (curve?.supply || 1e9),
+    liquidityUsd: pair?.liquidity?.usd || (curve ? curve.realSol * sol * 2 : 0), volume24h: pair?.volume?.h24 || 0, change24h: pair?.priceChange?.h24 ?? null,
+    pair: pair?.pairAddress || null, dex: pair?.dexId || (curve ? 'pumpfun' : null),
+    onCurve: !!curve && !curve.complete, graduated: !!curve?.complete, progress: curve?.progress ?? null,
+    isPump: !!curve || /pump/i.test(pair?.dexId || '') || mint.endsWith('pump'), viaDoe: !!own?.live, createdAt: own?.createdAt || pair?.pairCreatedAt || null, solUsd: sol,
+  };
+});
+
+app.get('/api/config', wrap(async (_q, res) => res.json({
+  feeBps: FEE_WALLET ? FEE_BPS : 0, feeWallet: FEE_WALLET?.toBase58() || null, pinata: !!PINATA_JWT, solUsd: await solUsd(), launches: Object.values(db.coins).filter((c) => c.live).length,
+})));
+app.get('/api/coin/:mint', wrap(async (req, res) => {
+  const mint = pk(req.params.mint, 'coin address').toBase58();
+  const c = await coinInfo(mint);
+  if (!c) throw httpErr(404, 'No coin found at that address');
+  res.json(c);
+}));
+
+// ── New coins on Pump.fun, streamed from PumpPortal ────────────────────
+let feed = [];
+function listen() {
+  let ws; try { ws = new WebSocket('wss://pumpportal.fun/api/data'); } catch { return setTimeout(listen, 15_000); }
+  ws.on('open', () => ws.send(JSON.stringify({ method: 'subscribeNewToken' })));
+  ws.on('message', (raw) => {
+    try {
+      const m = JSON.parse(raw.toString());
+      if (!m?.mint || !m.name) return;
+      const item = { mint: m.mint, name: String(m.name).slice(0, 40), symbol: String(m.symbol || '').slice(0, 14), uri: m.uri || '', image: '', marketCapSol: Number(m.marketCapSol) || 0, creator: m.traderPublicKey || '', createdAt: Date.now() };
+      feed = [item, ...feed.filter((c) => c.mint !== item.mint)].slice(0, 80);
+      if (/^https?:\/\//.test(item.uri) && pending < 4) { pending++; getJson(item.uri, 5000).then((j) => { item.image = typeof j?.image === 'string' ? j.image : ''; }).catch(() => {}).finally(() => { pending--; }); }
+    } catch {}
+  });
+  const again = () => { try { ws.terminate(); } catch {} setTimeout(listen, 5_000); };
+  ws.on('close', again); ws.on('error', () => {});
+}
+let pending = 0;
+if (process.env.NO_FEED !== '1') listen();
+app.get('/api/feed', wrap(async (_q, res) => {
+  const sol = await solUsd();
+  const own = Object.values(db.coins).filter((c) => c.live).sort((a, b) => b.createdAt - a.createdAt).slice(0, 30);
+  res.json({ solUsd: sol, launched: own, fresh: feed.slice(0, 40) });
+}));
+
+// ── Wallet balances (public data) ───────────────────────────────────────
+async function tokenAccounts(owner) {
+  const lists = await Promise.all([TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID].map((programId) =>
+    connection.getParsedTokenAccountsByOwner(owner, { programId }).then((r) => r.value.map((a) => ({ a, programId }))).catch(() => [])));
+  return lists.flat().map(({ a, programId }) => {
+    const i = a.account.data.parsed.info;
+    return { account: a.pubkey, programId, mint: i.mint, raw: BigInt(i.tokenAmount.amount), decimals: i.tokenAmount.decimals, ui: Number(i.tokenAmount.uiAmountString || 0) };
+  });
+}
+app.get('/api/wallet/:address', wrap(async (req, res) => {
+  const owner = pk(req.params.address, 'wallet');
+  const [lamports, accs, sol] = await Promise.all([connection.getBalance(owner), tokenAccounts(owner), solUsd()]);
+  const held = accs.filter((a) => a.raw > 0n && a.mint !== WSOL);
+  const tokens = await Promise.all(held.slice(0, 40).map(async (a) => {
+    const c = await coinInfo(a.mint).catch(() => null);
+    return { mint: a.mint, amount: a.ui, name: c?.name || null, symbol: c?.symbol || null, image: c?.image || null, valueUsd: c ? a.ui * c.priceUsd : null, valueSol: c ? a.ui * c.priceSol : null };
+  }));
+  res.json({ address: owner.toBase58(), sol: lamports / 1e9, solUsd: sol, tokens, emptyAccounts: accs.filter((a) => a.raw === 0n).length });
+}));
+
+// ── Funding: main wallet -> disposable wallet, a plain SOL transfer ─────
+app.post('/api/fund/build', wrap(async (req, res) => {
+  const from = pk(req.body?.owner, 'wallet'), to = pk(req.body?.disposable, 'disposable wallet');
+  if (from.equals(to)) throw httpErr(400, 'That is the same wallet');
+  const want = Math.floor(Number(req.body?.sol || 0) * 1e9);
+  if (!(want >= 0) || want > 500e9) throw httpErr(400, 'Enter an amount');
+  const have = await connection.getBalance(to);
+  // enough for the trade, plus fees and account rent if the wallet is running low
+  const lamports = want + (have - 0 < SOL_LOW ? SOL_TOPUP - Math.min(have, SOL_TOPUP) : 0);
+  if (lamports <= 0) return res.json({ txs: [], sol: 0 });
+  const main = await connection.getBalance(from);
+  if (main < lamports + 10_000) throw httpErr(400, `Your wallet has ${(main / 1e9).toFixed(3)} SOL, and this needs ${(lamports / 1e9).toFixed(3)} SOL.`);
+  const tx = new Transaction().add(SystemProgram.transfer({ fromPubkey: from, toPubkey: to, lamports }));
+  res.json({ txs: [await legacyTx(tx, from)], sol: lamports / 1e9 });
+}));
+
+// ── Trades on Pump.fun, built by PumpPortal and signed by the disposable wallet ──
+async function pumpportal(body) {
+  const r = await fetch(PUMPPORTAL, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(15_000) });
+  if (r.status !== 200) {
+    const t = (await r.text().catch(() => '')).slice(0, 200);
+    throw httpErr(502, `Pump.fun would not build that transaction${t ? ': ' + t : ' (' + (r.statusText || r.status) + ')'}`);
+  }
+  const bytes = Buffer.from(await r.arrayBuffer());
+  VersionedTransaction.deserialize(bytes); // throws if what came back is not a transaction
+  return bytes.toString('base64');
+}
+app.post('/api/trade/build', wrap(async (req, res) => {
+  const owner = pk(req.body?.owner, 'wallet'), mint = pk(req.body?.mint, 'coin address');
+  const side = req.body?.side === 'sell' ? 'sell' : 'buy';
+  const slippage = Math.min(50, Math.max(1, Number(req.body?.slippage) || 10));
+  let amount, denominatedInSol;
+  if (side === 'buy') {
+    amount = Number(req.body?.amount); denominatedInSol = 'true';
+    if (!(amount > 0) || amount > 500) throw httpErr(400, 'Enter an amount in SOL');
+  } else {
+    const pct = Math.min(100, Math.max(1, Math.round(Number(req.body?.percent) || 0)));
+    if (!pct) throw httpErr(400, 'Choose how much to sell');
+    amount = `${pct}%`; denominatedInSol = 'false';
+  }
+  const tx = await pumpportal({ publicKey: owner.toBase58(), action: side, mint: mint.toBase58(), amount, denominatedInSol, slippage, priorityFee: 0.0002, pool: 'auto' });
+  res.json({ txs: [tx] });
+}));
+
+// Doe's fee, worked out from what the trade actually moved, so it is right for buys and sells alike.
+const charged = new Set();
+app.post('/api/fee/build', wrap(async (req, res) => {
+  if (!FEE_WALLET || !FEE_BPS) return res.json({ txs: [] });
+  const owner = pk(req.body?.owner, 'wallet'); const sig = String(req.body?.signature || '');
+  if (!sig || charged.has(sig)) return res.json({ txs: [] });
+  let tx = null;
+  for (let i = 0; i < 6 && !tx; i++) {
+    tx = await connection.getParsedTransaction(sig, { maxSupportedTransactionVersion: 0, commitment: 'confirmed' }).catch(() => null);
+    if (!tx) await new Promise((ok) => setTimeout(ok, 900));
+  }
+  if (!tx?.meta || tx.meta.err) return res.json({ txs: [] });
+  const keys = tx.transaction.message.accountKeys.map((a) => (a.pubkey || a).toBase58());
+  const i = keys.indexOf(owner.toBase58());
+  if (i !== 0) return res.json({ txs: [] });
+  const moved = Math.abs(tx.meta.postBalances[0] - tx.meta.preBalances[0] + tx.meta.fee); // SOL spent or received, network fee aside
+  const fee = Math.floor(moved * FEE_BPS / 10_000);
+  const bal = await connection.getBalance(owner);
+  if (fee < 5_000 || bal < fee + 900_000 + 5_000) return res.json({ txs: [] });
+  charged.add(sig); if (charged.size > 5000) charged.delete(charged.values().next().value);
+  const t = new Transaction().add(SystemProgram.transfer({ fromPubkey: owner, toPubkey: FEE_WALLET, lamports: fee }));
+  res.json({ txs: [await legacyTx(t, owner, false)], fee: fee / 1e9 });
+}));
+
+// ── Withdraw: disposable wallet -> main wallet ───────────────────────────
+app.post('/api/sweep/build', wrap(async (req, res) => {
+  const from = pk(req.body?.disposable, 'disposable wallet'), dest = pk(req.body?.to, 'wallet');
+  const what = req.body?.what;
+  if (from.equals(dest)) throw httpErr(400, 'That is the same wallet');
+  if (what === 'sol') {
+    // no priority fee, so the network fee is exactly 5000 lamports and the wallet can be emptied to zero
+    const lamports = await connection.getBalance(from);
+    const keep = Math.max(0, Math.floor(Number(req.body?.keep || 0) * 1e9));
+    const send = lamports - 5000 - keep;
+    if (send <= 0) throw httpErr(400, 'No SOL to withdraw');
+    const tx = new Transaction().add(SystemProgram.transfer({ fromPubkey: from, toPubkey: dest, lamports: send }));
+    return res.json({ txs: [await legacyTx(tx, from, false)] });
+  }
+  const accs = await tokenAccounts(from);
+  const want = what === 'token' ? pk(req.body?.mint, 'coin address').toBase58() : null;
+  const picked = accs.filter((a) => (want ? a.mint === want : true)).slice(0, 4);
+  if (!picked.length || (want && picked.every((a) => a.raw === 0n))) throw httpErr(400, 'Nothing to withdraw');
+  const tx = new Transaction();
+  for (const a of picked) {
+    const m = new PublicKey(a.mint);
+    if (a.raw > 0n) {
+      const destAta = getAssociatedTokenAddressSync(m, dest, true, a.programId);
+      tx.add(createAssociatedTokenAccountIdempotentInstruction(from, destAta, dest, m, a.programId),
+        createTransferCheckedInstruction(a.account, m, destAta, from, a.raw, a.decimals, [], a.programId));
+    }
+    tx.add(createCloseAccountInstruction(a.account, from, from, [], a.programId)); // rent comes back as SOL
+  }
+  res.json({ txs: [await legacyTx(tx, from)], more: !want && accs.length > picked.length });
+}));
+
+// ── Launch a Pump.fun coin from a disposable wallet ──────────────────────
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 4 * 1024 * 1024 } });
+const EXT = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp' };
+app.post('/api/upload', upload.single('file'), wrap(async (req, res) => {
+  const ext = EXT[req.file?.mimetype];
+  if (!ext) throw httpErr(400, 'Use a PNG, JPG, GIF or WebP image under 4 MB');
+  const name = `${crypto.randomBytes(12).toString('hex')}.${ext}`;
+  fs.writeFileSync(path.join(DATA_DIR, 'media', name), req.file.buffer);
+  res.json({ url: `${baseUrl(req)}/media/${name}`, id: name });
+}));
+app.use('/media', (_q, res, next) => { res.set('Access-Control-Allow-Origin', '*'); next(); }, express.static(path.join(DATA_DIR, 'media'), { maxAge: '365d', immutable: true }));
+async function pin(blob, filename) {
+  const form = new FormData(); form.append('network', 'public'); form.append('file', blob, filename);
+  const r = await fetch('https://uploads.pinata.cloud/v3/files', { method: 'POST', headers: { Authorization: `Bearer ${PINATA_JWT}` }, body: form, signal: AbortSignal.timeout(30_000) });
+  const j = await r.json().catch(() => null);
+  if (!r.ok || !j?.data?.cid) throw httpErr(502, 'Could not store the coin image. Try again.');
+  return `https://ipfs.io/ipfs/${j.data.cid}`;
+}
+const link = (v, hosts) => {
+  let u = String(v || '').trim(); if (!u) return '';
+  if (!/^https?:\/\//i.test(u)) u = 'https://' + u;
+  try { const url = new URL(u); if (hosts && !hosts.includes(url.hostname.replace(/^(www|mobile)\./, ''))) return null; return url.toString().replace(/\/$/, ''); } catch { return null; }
+};
+app.post('/api/launch/build', wrap(async (req, res) => {
+  const b = req.body || {};
+  const owner = pk(b.owner, 'wallet'), mint = pk(b.mint, 'coin address');
+  const name = String(b.name || '').trim().slice(0, 32), symbol = String(b.symbol || '').trim().toUpperCase().slice(0, 10);
+  const description = String(b.description || '').trim().slice(0, 500);
+  if (!name || !symbol) throw httpErr(400, 'Give the coin a name and a ticker');
+  const id = String(b.imageId || ''); const file = path.join(DATA_DIR, 'media', path.basename(id));
+  if (!id || !fs.existsSync(file)) throw httpErr(400, 'Add an image for the coin');
+  const twitter = link(b.twitter, ['x.com', 'twitter.com']), telegram = link(b.telegram, ['t.me', 'telegram.me']), website = link(b.website);
+  if (twitter === null) throw httpErr(400, 'The X link must be an x.com link');
+  if (telegram === null) throw httpErr(400, 'The Telegram link must be a t.me link');
+  if (website === null) throw httpErr(400, 'That website link does not look right');
+  const devBuy = Math.max(0, Number(b.devBuy) || 0);
+  if (devBuy > 85) throw httpErr(400, 'The first buy is too large');
+  const bal = await connection.getBalance(owner);
+  if (bal < (devBuy + 0.03) * 1e9) throw httpErr(400, `The disposable wallet needs about ${(devBuy + 0.03).toFixed(3)} SOL for this launch and holds ${(bal / 1e9).toFixed(3)}.`);
+
+  // metadata: on IPFS when a Pinata key is set, otherwise served by this site
+  const meta = { name, symbol, description, showName: true, createdOn: 'https://pump.fun', ...(twitter ? { twitter } : {}), ...(telegram ? { telegram } : {}), ...(website ? { website } : {}) };
+  let image, uri;
+  if (PINATA_JWT) {
+    const mime = Object.keys(EXT).find((k) => EXT[k] === id.split('.').pop()) || 'image/png';
+    image = await pin(new Blob([fs.readFileSync(file)], { type: mime }), id);
+    uri = await pin(new Blob([JSON.stringify({ ...meta, image })], { type: 'application/json' }), 'metadata.json');
+  } else {
+    image = `${baseUrl(req)}/media/${path.basename(id)}`;
+    uri = `${baseUrl(req)}/meta/${mint.toBase58()}.json`;
+  }
+  db.coins[mint.toBase58()] = { mint: mint.toBase58(), name, symbol, description, image, twitter, telegram, website, creator: owner.toBase58(), createdAt: Date.now(), live: false, meta: { ...meta, image } };
+  save();
+  const tx = await pumpportal({ publicKey: owner.toBase58(), action: 'create', tokenMetadata: { name, symbol, uri }, mint: mint.toBase58(), denominatedInSol: 'true', amount: devBuy, slippage: 15, priorityFee: 0.0005, pool: 'pump' });
+  res.json({ txs: [tx], uri });
+}));
+app.get('/meta/:file', (req, res) => {
+  const c = db.coins[String(req.params.file).replace(/\.json$/, '')];
+  if (!c?.meta) return res.status(404).json({ error: 'not found' });
+  res.set({ 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'public, max-age=60' }).json(c.meta);
+});
+
+// ── Relay a signed transaction ───────────────────────────────────────────
+app.post('/api/send', wrap(async (req, res) => {
+  const raw = Buffer.from(String(req.body?.tx || ''), 'base64');
+  if (raw.length < 64) throw httpErr(400, 'No transaction');
+  let sig;
+  try { sig = await connection.sendRawTransaction(raw, { skipPreflight: false, maxRetries: 5 }); }
+  catch (e) {
+    const logs = (e.logs || []).join(' '), m = String(e.message || '');
+    if (/slippage|TooMuchSolRequired|TooLittleSolReceived|0x1772|0x1773/i.test(logs + m)) throw httpErr(400, 'The price moved too far before your trade landed. Try again.');
+    if (/insufficient (lamports|funds)/i.test(logs + m)) throw httpErr(400, 'Not enough SOL in the wallet for this.');
+    if (/Blockhash not found|block height exceeded/i.test(m)) throw httpErr(400, 'That took too long to sign. Try again.');
+    throw httpErr(400, 'The network rejected the transaction: ' + m.replace(/\s+/g, ' ').slice(0, 180));
+  }
+  const bh = await connection.getLatestBlockhash('confirmed');
+  const conf = await connection.confirmTransaction({ signature: sig, ...bh }, 'confirmed').catch(() => null);
+  if (conf?.value?.err) throw httpErr(400, 'The transaction failed on-chain. Nothing was taken beyond the network fee.');
+  const mint = req.body?.kind === 'launch' && db.coins[req.body?.mint];
+  if (mint && conf) { mint.live = true; mint.launchTx = sig; save(); }
+  res.json({ signature: sig, confirmed: !!conf });
+}));
+
+// ── The site itself ──────────────────────────────────────────────────────
+const dist = path.join(__dirname, '..', 'dist');
+app.use(express.static(dist, { index: false, maxAge: '1h' }));
+app.use((req, res, next) => (req.method === 'GET' && !req.path.startsWith('/api/') ? res.sendFile(path.join(dist, 'index.html')) : next()));
+app.use((_q, res) => res.status(404).json({ error: 'Not found' }));
+app.listen(PORT, () => console.log(`doe on :${PORT} · fee ${FEE_WALLET ? FEE_BPS / 100 + '% to ' + FEE_WALLET.toBase58() : 'off'} · metadata on ${PINATA_JWT ? 'IPFS' : 'this site'}`));

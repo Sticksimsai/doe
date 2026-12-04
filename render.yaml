@@ -1,0 +1,27 @@
+services:
+  - type: web
+    name: doe
+    runtime: node
+    region: frankfurt
+    plan: starter
+    buildCommand: npm ci --include=dev && npm run build
+    startCommand: npm start
+    healthCheckPath: /healthz
+    autoDeploy: true
+    disk:
+      name: doe-data
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: DATA_DIR
+        value: /var/data
+      - key: RPC_URL
+        sync: false
+      - key: FEE_WALLET
+        sync: false
+      - key: FEE_BPS
+        value: "20"
+      - key: PINATA_JWT
+        sync: false
+      - key: PUBLIC_URL
+        sync: false

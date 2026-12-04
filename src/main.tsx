@@ -1,0 +1,74 @@
+import '@fontsource/anton/400.css';
+import '@fontsource/ibm-plex-sans/400.css';
+import '@fontsource/ibm-plex-sans/500.css';
+import '@fontsource/ibm-plex-sans/600.css';
+import '@fontsource/ibm-plex-mono/500.css';
+import './styles.css';
+import React, { createContext, useContext, useEffect, useState } from 'react';
+import { createRoot } from 'react-dom/client';
+import { BrowserRouter, Routes, Route, NavLink, Link, useLocation } from 'react-router-dom';
+import { ConnectionProvider, WalletProvider } from '@solana/wallet-adapter-react';
+import { api, type Config } from './api';
+import { ConnectProvider, ConnectButton } from './ui';
+import Home from './pages/Home';
+import Coin from './pages/Coin';
+import Launch from './pages/Launch';
+import Wallets from './pages/Wallets';
+import Docs from './pages/Docs';
+
+const Cfg = createContext<Config | null>(null);
+export const useConfig = () => useContext(Cfg);
+export const Logo = () => <Link to="/" className="logo" aria-label="Doe"><i />DOE</Link>;
+
+function Shell() {
+  const [cfg, setCfg] = useState<Config | null>(null);
+  const { pathname } = useLocation();
+  useEffect(() => { const load = () => api<Config>('/api/config').then(setCfg).catch(() => {}); load(); const t = setInterval(load, 60_000); return () => clearInterval(t); }, []);
+  useEffect(() => { window.scrollTo(0, 0); }, [pathname]);
+  return (
+    <Cfg.Provider value={cfg}>
+      <header className="nav">
+        <div className="wrap">
+          <Logo />
+          <nav>
+            <NavLink to="/" end>Trade</NavLink>
+            <NavLink to="/launch">Launch</NavLink>
+            <NavLink to="/wallets">My Does</NavLink>
+            <NavLink to="/how">How it works</NavLink>
+          </nav>
+          <ConnectButton />
+        </div>
+      </header>
+      <div className="file-strip"><div className="wrap">
+        <span>File <b>Nº {String(cfg?.launches ?? 0).padStart(4, '0')}</b></span>
+        <span className="hide-s">Subject <b>unknown</b></span>
+        <span className="hide-s">Venue <b>Pump.fun · Solana</b></span>
+        <span className="push">SOL <b>{cfg?.solUsd ? '$' + cfg.solUsd.toFixed(2) : '…'}</b></span>
+        <span>Doe fee <b>{cfg ? (cfg.feeBps / 100).toFixed(1) + '%' : '…'}</b></span>
+      </div></div>
+      <main>
+        <Routes>
+          <Route path="/" element={<Home />} />
+          <Route path="/coin/:mint" element={<Coin />} />
+          <Route path="/launch" element={<Launch />} />
+          <Route path="/wallets" element={<Wallets />} />
+          <Route path="/how" element={<Docs />} />
+          <Route path="*" element={<div className="wrap page"><h2>Nothing on file</h2><p className="muted" style={{ marginTop: 12 }}><Link to="/">Back to the start</Link></p></div>} />
+        </Routes>
+      </main>
+      <footer><div className="wrap">
+        <div><Logo /><p>Doe builds transactions and relays them. It never holds your keys or your coins. Disposable wallets limit what a bad coin can reach. They do not make you anonymous.</p></div>
+        <nav><Link to="/">Trade</Link><Link to="/launch">Launch</Link><Link to="/wallets">My Does</Link><Link to="/how">How it works</Link></nav>
+      </div></footer>
+    </Cfg.Provider>
+  );
+}
+
+const wallets: never[] = []; // Phantom, Solflare, Backpack and the rest register themselves
+createRoot(document.getElementById('root')!).render(
+  <ConnectionProvider endpoint="https://api.mainnet-beta.solana.com">
+    <WalletProvider wallets={wallets} autoConnect>
+      <ConnectProvider><BrowserRouter><Shell /></BrowserRouter></ConnectProvider>
+    </WalletProvider>
+  </ConnectionProvider>,
+);
