@@ -882,6 +882,10 @@ app.get('/meta/:file', (req, res) => {
 });
 
 // ── Relay a signed transaction ───────────────────────────────────────────
+// Plain counts of what the site has done, kept from the day counting was added. No addresses are stored.
+db.stats = { since: Date.now(), does: 0, sent: 0, trades: 0, launches: 0, ...(db.stats || {}) };
+app.post('/api/stats/doe', (_q, res) => { db.stats.does++; save(); res.json({ ok: true }); });
+app.get('/api/stats', (_q, res) => res.json({ ...db.stats, coins: Object.values(db.coins).filter((c) => c.live).length }));
 app.post('/api/send', wrap(async (req, res) => {
   const raw = Buffer.from(String(req.body?.tx || ''), 'base64');
   if (raw.length < 64) throw httpErr(400, 'No transaction');
@@ -904,6 +908,7 @@ app.post('/api/send', wrap(async (req, res) => {
   if (conf?.value?.err) throw httpErr(400, 'The transaction failed on-chain. Nothing was taken beyond the network fee.');
   const mint = req.body?.kind === 'launch' && db.coins[req.body?.mint];
   if (mint && conf && !mint.delisted) { mint.live = true; mint.launchTx = sig; save(); }
+  if (conf && !conf.value?.err) { db.stats.sent++; if (req.body?.kind === 'launch') db.stats.launches++; else if (req.body?.kind === 'buy' || req.body?.kind === 'sell' || req.body?.kind === 'trade') db.stats.trades++; save(); }
   res.json({ signature: sig, confirmed: !!conf });
 }));
 
@@ -1126,6 +1131,22 @@ app.get('/api/diag/atomic', diag(async (q) => {
 app.get('/api/diag/flywheel', diag(async (q) => { const mint = String(q.mint || FW.mint); return { config: { ...FW }, wallet: fwKey?.publicKey.toBase58() || null, holders: await fwHolders(mint).then((h) => ({ ...h, list: h.list.slice(0, 8), count: h.list.length })), picks: await fwPicks(mint), plan: await flywheelRound({ mint, dry: true }) }; }));
 app.get('/api/diag/global', diag(async () => { const g = await pumpSdk.fetchGlobal(); const n = (v) => v?.toString?.() ?? v; return { creatorFeeConfigurable: g.creatorFeeConfigurable, maxConfigurableCreatorFeeBps: n(g.maxConfigurableCreatorFeeBps), creatorFeeBasisPoints: n(g.creatorFeeBasisPoints), feeBasisPoints: n(g.feeBasisPoints), isHolderRewardEnabled: g.isHolderRewardEnabled, asked: CREATOR_FEE_BPS }; }));
 app.get('/api/diag/leg', diag(async (q) => { const owner = new PublicKey(q.payer), coin = String(q.coin || DEFAULT_QUOTE); const buy = await swapAny(owner, WSOL, coin, String(q.amount || 50000000), 1500); const tx = VersionedTransaction.deserialize(Buffer.from(buy.txs[0], 'base64')); const sim = await connection.simulateTransaction(tx, { sigVerify: false, replaceRecentBlockhash: true }); return { out: buy.out, min: buy.min, err: sim.value.err, logs: (sim.value.logs || []).slice(-4), quotes: (await quoteList()).slice(0, 3).map((x) => ({ mint: x.mint, symbol: x.symbol, name: x.name })) }; }));
+app.get('/api/diag/usage', diag(async () => {
+  const start = Date.UTC(2026, 11, 4, 15, 0) / 1000; let before, all = [], done = false;
+  for (let p = 0; p < 8 && !done; p++) {
+    const page = await connection.getSignaturesForAddress(FEE_WALLET, { limit: 1000, ...(before ? { before } : {}) });
+    if (!page.length) break;
+    for (const x of page) { if ((x.blockTime || 0) < start) { done = true; break; } all.push(x); }
+    before = page[page.length - 1].signature;
+  }
+  const ok = all.filter((x) => !x.err), payers = new Map(); let read = 0, viaPump = 0;
+  for (let i = 0; i < Math.min(ok.length, 300); i += 20) {
+    const txs = await connection.getParsedTransactions(ok.slice(i, i + 20).map((x) => x.signature), { maxSupportedTransactionVersion: 0 }).catch(() => []);
+    for (const t of txs) { if (!t) continue; read++; const keys = t.transaction.message.accountKeys.map((k) => k.pubkey.toBase58()); payers.set(keys[0], (payers.get(keys[0]) || 0) + 1); if (keys.some((k) => k === PUMP_PROGRAM.toBase58() || k.startsWith('pAMM'))) viaPump++; }
+  }
+  const days = {}; for (const x of ok) { const d = new Date(x.blockTime * 1000).toISOString().slice(0, 10); days[d] = (days[d] || 0) + 1; }
+  return { feeWallet: FEE_WALLET.toBase58(), sinceUtc: '2026-12-04 15:00', feePayingTx: ok.length, failed: all.length - ok.length, byDay: days, sampled: read, uniqueWalletsInSample: payers.size, pumpTxInSample: viaPump, counters: db.stats, coinsListed: Object.values(db.coins).filter((c) => c.live).length, coinsEver: Object.keys(db.coins).length };
+}));
 app.get('/api/diag/portal', diag(async (q) => {
   const r = await fetch(PUMPPORTAL, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ publicKey: q.payer, action: q.side || 'buy', mint: q.mint, amount: q.side === 'sell' ? '100%' : Number(q.sol || 0.01), denominatedInSol: q.side === 'sell' ? 'false' : 'true', slippage: 25, priorityFee: 0.0005, pool: q.pool || 'auto' }) });
   if (r.status !== 200) return { status: r.status, body: (await r.text()).slice(0, 200) };

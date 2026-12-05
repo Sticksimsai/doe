@@ -20,6 +20,7 @@ export const storageWorks = () => { try { localStorage.setItem(KEY + '.t', '1');
 const nextLabel = (all: Doe[]) => `Doe ${String(all.length + 1).padStart(2, '0')}`;
 
 export function create(): Doe {
+  fetch('/api/stats/doe', { method: 'POST' }).catch(() => {}); // a count only: no address is sent
   const kp = Keypair.generate(), all = list();
   const d: Doe = { address: kp.publicKey.toBase58(), secret: Array.from(kp.secretKey), label: nextLabel(all), createdAt: Date.now(), backedUp: false };
   write([...all, d]);
