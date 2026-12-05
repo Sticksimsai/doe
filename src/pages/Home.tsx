@@ -1,10 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { api, ago, compact, isAddress, short, type FeedCoin } from '../api';
-import { Thumb, useActiveDoe, DoeSetup, Cipher, Enc, Relay, Reveal, Tilt, DoeCard, WaveField } from '../ui';
+import { ago, isAddress } from '../api';
+import { useActiveDoe, DoeSetup, Cipher, Enc, Relay, Reveal, Tilt, DoeCard, WaveField } from '../ui';
 import { useConfig } from '../main';
+import { TokCard, useTokens } from './Tokens';
 
-type Feed = { solUsd: number; launched: (FeedCoin & { creator: string })[]; fresh: FeedCoin[] };
 
 export default function Home() {
   const nav = useNavigate();
@@ -12,17 +12,14 @@ export default function Home() {
   const { doe } = useActiveDoe();
   const [q, setQ] = useState('');
   const [err, setErr] = useState('');
-  const [feed, setFeed] = useState<Feed | null>(null);
-  const [tab, setTab] = useState<'fresh' | 'doe'>('fresh');
+  const { data: toks, fresh: newOnes } = useTokens();
   const [setup, setSetup] = useState(false);
-  useEffect(() => { const load = () => api<Feed>('/api/feed').then(setFeed).catch(() => {}); load(); const t = setInterval(load, 6000); return () => clearInterval(t); }, []);
   const go = (e?: React.FormEvent) => {
     e?.preventDefault();
     const m = q.trim().match(/[1-9A-HJ-NP-Za-km-z]{32,44}/)?.[0]; // accepts a bare address or a pump.fun link
     if (!m || !isAddress(m)) return setErr('Paste a coin address or a pump.fun link.');
     nav(`/coin/${m}`);
   };
-  const list = tab === 'fresh' ? feed?.fresh : feed?.launched;
 
   return (
     <div className="wrap">
@@ -68,37 +65,21 @@ export default function Home() {
 
       <Reveal as="section" className="sec" >
         <div className="sec-head" id="coins">
-          <div><span className="label">// 02 · live feed</span><h2>On the wire</h2><p>Coins as they appear on Pump.fun, and the ones launched from a Doe. Tap any to trade it from a disposable wallet.</p></div>
-          <div className="tabs" role="tablist">
-            <button role="tab" className={tab === 'fresh' ? 'on' : ''} onClick={() => setTab('fresh')}>New on Pump.fun</button>
-            <button role="tab" className={tab === 'doe' ? 'on' : ''} onClick={() => setTab('doe')}>Launched with Doe {feed ? `(${feed.launched.length})` : ''}</button>
-          </div>
+          <div><span className="label">// 02 · launched here</span><h2>Launched <mark>with Doe</mark></h2><p>Coins created from a disposable wallet on this site. The creator on record is a Doe.</p></div>
+          <Link to="/tokens" className="btn">All tokens{toks ? ` · ${toks.counts.launched + toks.counts.wire}` : ''} →</Link>
         </div>
-        {!!feed?.fresh.length && tab === 'fresh' && (
-          <div className="feat">
-            {feed.fresh.slice(0, 4).map((c, i) => (
-              <Tilt as={Link} to={`/coin/${c.mint}`} className="feat-card" key={c.mint} style={{ animationDelay: `${i * 70}ms` }}>
-                <div className="feat-img"><Thumb src={c.image} name={c.symbol || c.name} /><span className="tag hl">{ago(c.createdAt)}</span></div>
-                <div className="feat-body"><b>{c.name}</b><small>${c.symbol}</small>
-                  <div className="feat-foot"><span>{c.marketCapSol ? compact(c.marketCapSol * feed.solUsd) : 'new'}</span><em>Trade from a Doe →</em></div>
-                </div>
-              </Tilt>
-            ))}
-          </div>
+        {!toks ? <div className="empty">Loading…</div> : toks.launched.length ? (
+          <div className="tk-grid home">{toks.launched.slice(0, 8).map((c, i) => <TokCard key={c.mint} c={c} i={i} isNew={newOnes.has(c.mint)} />)}</div>
+        ) : (
+          <div className="empty">Nothing launched from a Doe yet. <Link to="/launch">Be the first</Link>, or <Link to="/tokens">browse new coins on Pump.fun</Link>.</div>
         )}
-        <div className="coins">
-          {!feed && <div className="empty">Loading…</div>}
-          {feed && !list?.length && <div className="empty">{tab === 'fresh' ? 'Waiting for the next coin on Pump.fun…' : <>Nothing launched from a Doe yet. <Link to="/launch">Be the first</Link>.</>}</div>}
-          {(tab === 'fresh' ? list?.slice(4, 14) : list?.slice(0, 14))?.map((c) => (
-            <Link to={`/coin/${c.mint}`} className="coin-row" key={c.mint}>
-              <Thumb src={c.image} name={c.symbol || c.name} />
-              <div style={{ minWidth: 0 }}><b>{c.name}</b><small>${c.symbol} · {short(c.mint)}</small></div>
-              <span className="num hide-s">{c.marketCapSol && feed ? compact(c.marketCapSol * feed.solUsd) : '—'}</span>
-              <span className="num hide-s">{ago(c.createdAt)}</span>
-              <span className="go">Trade →</span>
-            </Link>
-          ))}
-        </div>
+        {!!toks?.fresh.length && (
+          <Link to="/tokens" className="wire-strip">
+            <span className="live"><i />On the wire</span>
+            <div>{toks.fresh.slice(0, 6).map((c) => <span key={c.mint}><b>${c.symbol}</b> {ago(c.createdAt)}</span>)}</div>
+            <em>See every token →</em>
+          </Link>
+        )}
       </Reveal>
 
       <Reveal as="section" className="sec">

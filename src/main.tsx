@@ -14,6 +14,7 @@ import { compact, type FeedCoin } from './api';
 import Home from './pages/Home';
 import Coin from './pages/Coin';
 import Launch from './pages/Launch';
+import Tokens from './pages/Tokens';
 import Wallets from './pages/Wallets';
 import Docs from './pages/Docs';
 
@@ -39,6 +40,7 @@ function Shell() {
           <Logo />
           <nav>
             <NavLink to="/" end>Trade</NavLink>
+            <NavLink to="/tokens">Tokens</NavLink>
             <NavLink to="/launch">Launch</NavLink>
             <NavLink to="/wallets">My Does</NavLink>
             <NavLink to="/how">How it works</NavLink>
@@ -65,6 +67,7 @@ function Shell() {
           <Route path="/" element={<Home />} />
           <Route path="/coin/:mint" element={<Coin />} />
           <Route path="/launch" element={<Launch />} />
+          <Route path="/tokens" element={<Tokens />} />
           <Route path="/wallets" element={<Wallets />} />
           <Route path="/how" element={<Docs />} />
           <Route path="*" element={<div className="wrap page"><h2>Nothing on file</h2><p className="muted" style={{ marginTop: 12 }}><Link to="/">Back to the start</Link></p></div>} />
@@ -72,7 +75,7 @@ function Shell() {
       </main>
       <footer><div className="wrap">
         <div><Logo /><p>Doe builds transactions and relays them. It never holds your keys or your coins. Disposable wallets limit what a bad coin can reach. They do not make you anonymous.</p></div>
-        <nav><Link to="/">Trade</Link><Link to="/launch">Launch</Link><Link to="/wallets">My Does</Link><Link to="/how">How it works</Link><a href="https://x.com/doewallets" target="_blank" rel="noreferrer">X</a></nav>
+        <nav><Link to="/">Trade</Link><Link to="/tokens">Tokens</Link><Link to="/launch">Launch</Link><Link to="/wallets">My Does</Link><Link to="/how">How it works</Link><a href="https://x.com/doewallets" target="_blank" rel="noreferrer">X</a></nav>
       </div></footer>
     </Cfg.Provider>
   );

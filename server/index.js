@@ -258,6 +258,22 @@ app.get('/api/feed', wrap(async (_q, res) => {
   res.json({ solUsd: sol, launched: own, fresh: feed.slice(0, 40) });
 }));
 
+// Everything for the tokens dashboard: coins launched here (with live market data) and the Pump.fun wire.
+const tokensCache = cached(8000);
+app.get('/api/tokens', wrap(async (_q, res) => res.json(await tokensCache('all', async () => {
+  const sol = await solUsd();
+  const own = Object.values(db.coins).filter((c) => c.live).sort((a, b) => b.createdAt - a.createdAt);
+  const launched = await Promise.all(own.slice(0, 48).map(async (c) => {
+    const i = await coinInfo(c.mint).catch(() => null);
+    return { mint: c.mint, name: c.name, symbol: c.symbol, image: c.image, createdAt: c.createdAt, creator: c.creator, viaDoe: true,
+      marketCapUsd: i?.marketCap || 0, change24h: i?.change24h ?? null, volume24h: i?.volume24h || 0, progress: i?.progress ?? null, graduated: !!i?.graduated,
+      holderRewards: c.holderRewards ?? !!i?.holderRewards, quoteSymbol: i?.quoteSymbol || 'SOL' };
+  }));
+  const mine = new Set(own.map((c) => c.mint));
+  const fresh = feed.slice(0, 80).filter((c) => !mine.has(c.mint)).map((c) => ({ mint: c.mint, name: c.name, symbol: c.symbol, image: c.image, createdAt: c.createdAt, viaDoe: false, marketCapUsd: (c.marketCapSol || 0) * sol }));
+  return { solUsd: sol, launched, fresh, counts: { launched: own.length, wire: feed.length } };
+}))));
+
 // ── Wallet balances (public data) ───────────────────────────────────────
 async function tokenAccounts(owner) {
   const lists = await Promise.all([TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID].map((programId) =>

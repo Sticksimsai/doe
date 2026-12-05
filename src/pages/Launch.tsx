@@ -23,6 +23,7 @@ export default function Launch() {
   const [quotes, setQuotes] = useState<Quote[]>([]);
   const [quote, setQuote] = useState('');
   const [rewards, setRewards] = useState(true);
+  const [from, setFrom] = useState<'doe' | 'main'>('doe'); // which wallet creates the coin
   const [picking, setPicking] = useState(false);
   const [find, setFind] = useState('');
   useEffect(() => { api<{ default: string; quotes: Quote[] }>('/api/quotes').then((r) => { setQuotes(r.quotes); setQuote((q) => q || r.default); }).catch(() => {}); }, []);
@@ -39,7 +40,9 @@ export default function Launch() {
   const dev = Math.max(0, Number(f.devBuy) || 0);
   const need = dev + LAUNCH_COST;
   const missing = [!f.name.trim() && 'a name', !f.symbol.trim() && 'a ticker', !img && 'an image'].filter(Boolean) as string[];
-  const ready = !!doe && doe.backedUp;
+  const mainAddr = publicKey?.toBase58() || null, useMain = from === 'main';
+  const ready = useMain ? !!mainAddr && !!signTransaction : !!doe && doe.backedUp;
+  const who = useMain ? 'your wallet' : doe?.label || 'the Doe';
 
   async function onFile(e: React.ChangeEvent<HTMLInputElement>) {
     const picked = e.target.files?.[0]; e.target.value = '';
@@ -55,37 +58,46 @@ export default function Launch() {
   }
 
   async function launch() {
-    if (!ready) return setSetup(true);
+    if (!ready) return useMain ? setVisible(true) : setSetup(true);
     setBusy(true); setErr('');
     try {
-      setStep('Checking the disposable wallet');
-      await ensureFunded(doe!, need, { publicKey: publicKey?.toBase58() || null, sign: signTransaction, connect: () => setVisible(true) }, setStep);
+      // The wallet that creates the coin: a Doe (signs silently) or the connected wallet (asks you to approve each step).
+      const actor = useMain ? mainAddr! : doe!.address, sign = useMain ? signTransaction! : D.signer(doe!);
+      const approve = useMain ? 'approve it in your wallet' : 'nothing to approve';
+      if (!useMain) {
+        setStep('Checking the disposable wallet');
+        await ensureFunded(doe!, need, { publicKey: mainAddr, sign: signTransaction, connect: () => setVisible(true) }, setStep);
+      }
       const mint = Keypair.generate(); // the new coin's address, made here and used once
       setStep('Preparing the coin');
-      const body = { owner: doe!.address, mint: mint.publicKey.toBase58(), ...f, imageId: img!.id, devBuy: dev, quote: quote || undefined, holderReward: rewards };
+      const body = { owner: actor, mint: mint.publicKey.toBase58(), ...f, imageId: img!.id, devBuy: dev, quote: quote || undefined, holderReward: rewards };
       type Built = { txs: string[]; next?: Record<string, unknown>; then?: Record<string, unknown> | null; step?: string };
       let b = await api<Built>('/api/launch/build', body), swapSig = '';
       // A first buy on a token pair takes one or two steps before the launch (a one-time setup for the pair, then a swap
-      // into the pairing token). The Doe signs each; what each step returns is carried into the next request.
+      // into the pairing token). What each step returns is carried into the next request.
       let carry: Record<string, unknown> = {};
       for (let i = 0; b.next && i < 4; i++) {
-        setStep(b.step || 'Preparing the first buy');
-        const sent = await signAndSend(b.txs, D.signer(doe!), { kind: 'trade' });
+        setStep(`${b.step || 'Preparing the first buy'}${useMain ? ', approve it in your wallet' : ''}`);
+        const sent = await signAndSend(b.txs, sign, { kind: 'trade' });
         if ((b.next as any).expected) swapSig = sent.signature;
         carry = { ...carry, ...b.next };
         setStep('Preparing the coin');
         b = await api<Built>('/api/launch/build', { ...body, ...carry });
       }
-      setStep(`Launching from ${doe!.label}, nothing to approve`);
-      const r = await signAndSend(b.txs, [D.keySigner(mint), D.signer(doe!)], { kind: 'launch', mint: mint.publicKey.toBase58() });
-      if (b.then) { // token pair: the first buy goes in right behind the launch
+      setStep(`Launching from ${who}, ${approve}`);
+      // a connected wallet signs first, then the coin's own key is added
+      const r = await signAndSend(b.txs, useMain ? [sign, D.keySigner(mint)] : [D.keySigner(mint), sign], { kind: 'launch', mint: mint.publicKey.toBase58() });
+      if (b.then) { // fallback when create and buy would not fit together: the first buy goes in right behind the launch
         setStep('Making your first buy');
         try {
-          const buy = await api<Built>('/api/trade/build', { owner: doe!.address, mint: mint.publicKey.toBase58(), side: 'buy', amount: dev, slippage: 25, ...b.then });
-          await signAndSend(buy.txs, D.signer(doe!), { kind: 'trade', mint: mint.publicKey.toBase58() });
-        } catch (e: any) { toast({ kind: 'bad', title: 'The coin is live, but the first buy did not go through', body: `${e.message} What was swapped for it is still in ${doe!.label}.` }); }
+          const buy = await api<Built>('/api/trade/build', { owner: actor, mint: mint.publicKey.toBase58(), side: 'buy', amount: dev, slippage: 25, ...b.then });
+          await signAndSend(buy.txs, sign, { kind: 'trade', mint: mint.publicKey.toBase58() });
+        } catch (e: any) { toast({ kind: 'bad', title: 'The coin is live, but the first buy did not go through', body: `${e.message} What was swapped for it is still in ${who}.` }); }
       }
-      if (dev > 0) await D.payFee(doe!, swapSig || r.signature);
+      if (dev > 0) {
+        if (!useMain) await D.payFee(doe!, swapSig || r.signature);
+        else try { const fee = await api<{ txs: string[] }>('/api/fee/build', { owner: actor, signature: swapSig || r.signature }); if (fee.txs.length) await signAndSend(fee.txs, sign, { kind: 'fee' }); } catch { /* the launch already went through */ }
+      }
       nav(`/coin/${mint.publicKey.toBase58()}`);
     } catch (e: any) { setErr(e.message); } finally { setBusy(false); setStep(''); }
   }
@@ -97,6 +109,20 @@ export default function Launch() {
       </div>
       <div className="launch-grid">
         <div className="form">
+          <fieldset>
+            <legend>Launch from</legend>
+            <div className="fromsw" role="tablist">
+              <button type="button" role="tab" className={!useMain ? 'on' : ''} onClick={() => setFrom('doe')}><b>A Doe</b><small>Disposable wallet. It is the creator on record and signs everything for you.</small></button>
+              <button type="button" role="tab" className={useMain ? 'on' : ''} onClick={() => setFrom('main')}><b>My connected wallet</b><small>{mainAddr ? short(mainAddr) : 'Not connected'}. It is the creator on record and you approve each step.</small></button>
+            </div>
+            {!useMain && (
+              <div className="fromrow">
+                {all.length ? <select value={doe?.address || ''} onChange={(e) => pick(e.target.value)}>{all.map((d) => <option key={d.address} value={d.address}>{d.label} · {short(d.address)}{d.backedUp ? '' : ' · not backed up'}</option>)}</select> : <span className="small muted">No Doe in this browser yet.</span>}
+                <button type="button" className="btn sm" onClick={() => setSetup(true)}>New Doe</button>
+              </div>
+            )}
+            {useMain && <p className="msg warn" style={{ marginTop: 12 }}>This puts your own wallet on the coin's record as its creator, and it signs the launch. Use a Doe if you want to keep it out.{!mainAddr && <> <button type="button" className="link" onClick={() => setVisible(true)}>Connect a wallet</button></>}</p>}
+          </fieldset>
           <fieldset>
             <legend>1 · The coin</legend>
             <div className="form-top">
@@ -160,29 +186,24 @@ export default function Launch() {
             <div style={{ minWidth: 0 }}><b>{f.name || 'Unnamed'}</b><span className="mono small muted">${f.symbol || 'TICKER'}</span></div>
           </div>
           <div className="kv">
-            <div><span>Creator on record</span><b>{doe ? `${doe.label} · ${short(doe.address)}` : 'a new Doe'}</b></div>
-            <div><span>Your main wallet</span><b><Enc n={12} /></b></div>
+            <div><span>Creator on record</span><b>{useMain ? (mainAddr ? `Your wallet · ${short(mainAddr)}` : 'your wallet') : doe ? `${doe.label} · ${short(doe.address)}` : 'a new Doe'}</b></div>
+            <div><span>Your main wallet</span><b>{useMain ? 'on the record' : <Enc n={12} />}</b></div>
             <div><span>Venue</span><b>Pump.fun</b></div>
             <div><span>Paired with</span><b>${pair?.symbol || '…'}</b></div>
             <div><span>Holder rewards</span><b>{rewards ? 'on' : 'off'}</b></div>
             <div><span>First buy</span><b>{dev ? `${sol(dev)} SOL` : 'none'}</b></div>
-            <div><span>The Doe needs</span><b>{sol(need)} SOL{cfg?.solUsd ? ` · ${usd(need * cfg.solUsd)}` : ''}</b></div>
+            <div><span>{useMain ? 'Your wallet needs' : 'The Doe needs'}</span><b>{sol(need)} SOL{cfg?.solUsd ? ` · ${usd(need * cfg.solUsd)}` : ''}</b></div>
           </div>
-          {all.length > 1 && doe && (
-            <label className="field" style={{ marginTop: 14 }}><span>Launch from</span>
-              <select value={doe.address} onChange={(e) => pick(e.target.value)}>{all.map((d) => <option key={d.address} value={d.address}>{d.label} · {short(d.address)}</option>)}</select>
-            </label>
-          )}
           <button className="btn primary full" style={{ marginTop: 18 }} disabled={busy || uploading || (ready && missing.length > 0)} onClick={launch}>
-            {busy ? 'Working…' : !doe ? 'Create a Doe to launch' : !doe.backedUp ? 'Back up your Doe to launch' : missing.length ? `Add ${missing.join(', ')}` : 'Launch from a Doe'}
+            {busy ? 'Working…' : useMain ? (!mainAddr ? 'Connect a wallet to launch' : missing.length ? `Add ${missing.join(', ')}` : 'Launch from my wallet') : !doe ? 'Create a Doe to launch' : !doe.backedUp ? 'Back up your Doe to launch' : missing.length ? `Add ${missing.join(', ')}` : `Launch from ${doe.label}`}
           </button>
-          {busy && <Relay compact stage={/Approve/.test(step) ? 1 : /Launching/.test(step) ? 2 : 1} doeLabel={doe?.label} />}
+          {busy && <Relay compact stage={/Approve/.test(step) ? 1 : /Launching/.test(step) ? 2 : 1} doeLabel={useMain ? 'Your wallet' : doe?.label} />}
           {step && <p className="step-line"><i className="dot" />{step}</p>}
           {err && <p className="msg">{err}</p>}
-          <p className="small muted" style={{ marginTop: 14 }}>If the Doe is short of SOL, your main wallet is asked to send the difference first. {rewards ? 'With holder rewards on there is no creator fee to collect.' : 'Creator fees from Pump.fun are paid to the Doe, so keep its backup.'} <Link to="/how">How it works</Link></p>
+          <p className="small muted" style={{ marginTop: 14 }}>{useMain ? 'Your wallet pays for the launch directly and asks you to approve each step.' : 'If the Doe is short of SOL, your main wallet is asked to send the difference first.'} {rewards ? 'With holder rewards on there is no creator fee to collect.' : 'Creator fees from Pump.fun are paid to the Doe, so keep its backup.'} <Link to="/how">How it works</Link></p>
         </aside>
       </div>
-      {setup && <DoeSetup existing={doe && !doe.backedUp ? doe : null} close={() => setSetup(false)} onReady={(d) => pick(d.address)} />}
+      {setup && <DoeSetup existing={!all.length || (doe && doe.backedUp) ? null : doe} close={() => setSetup(false)} onReady={(d) => pick(d.address)} />}
     </div>
   );
 }
