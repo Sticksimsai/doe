@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { Keypair } from '@solana/web3.js';
 import { useWallet } from '@solana/wallet-adapter-react';
 import { useWalletModal } from '@solana/wallet-adapter-react-ui';
+import { useVanityMint } from '../vanity';
 import { api, short, sol, signAndSend, usd } from '../api';
 import * as D from '../disposable';
 import { Cipher, DoeSetup, Enc, Relay, Thumb, ensureFunded, useActiveDoe, useToast } from '../ui';
@@ -26,6 +26,7 @@ export default function Launch() {
   const [from, setFrom] = useState<'doe' | 'main'>('doe'); // which wallet creates the coin
   const [picking, setPicking] = useState(false);
   const [find, setFind] = useState('');
+  const vanity = useVanityMint();
   useEffect(() => { api<{ default: string; quotes: Quote[] }>('/api/quotes').then((r) => { setQuotes(r.quotes); setQuote((q) => q || r.default); }).catch(() => {}); }, []);
   const pair = quotes.find((q) => q.mint === quote);
   const shown = useMemo(() => { const k = find.trim().toLowerCase(); return (k ? quotes.filter((q) => q.symbol.toLowerCase().includes(k) || q.name.toLowerCase().includes(k) || q.mint === find.trim()) : quotes).slice(0, 60); }, [quotes, find]);
@@ -68,7 +69,9 @@ export default function Launch() {
         setStep('Checking the disposable wallet');
         await ensureFunded(doe!, need, { publicKey: mainAddr, sign: signTransaction, connect: () => setVisible(true) }, setStep);
       }
-      const mint = Keypair.generate(); // the new coin's address, made here and used once
+      // the new coin's address, made here and used once: one ending in "doe" if the search has found it
+      if (!vanity.ready) setStep('Finding an address that ends in doe');
+      const { mint } = await vanity.take();
       setStep('Preparing the coin');
       const body = { owner: actor, mint: mint.publicKey.toBase58(), ...f, imageId: img!.id, devBuy: dev, quote: quote || undefined, holderReward: rewards };
       type Built = { txs: string[]; next?: Record<string, unknown>; then?: Record<string, unknown> | null; step?: string };
@@ -86,7 +89,9 @@ export default function Launch() {
       }
       setStep(`Launching from ${who}, ${approve}`);
       // a connected wallet signs first, then the coin's own key is added
-      const r = await signAndSend(b.txs, useMain ? [sign, D.keySigner(mint)] : [D.keySigner(mint), sign], { kind: 'launch', mint: mint.publicKey.toBase58() });
+      const sending = signAndSend(b.txs, useMain ? [sign, D.keySigner(mint)] : [D.keySigner(mint), sign], { kind: 'launch', mint: mint.publicKey.toBase58() });
+      vanity.spent();
+      const r = await sending;
       if (b.then) { // fallback when create and buy would not fit together: the first buy goes in right behind the launch
         setStep('Making your first buy');
         try {
@@ -188,6 +193,7 @@ export default function Launch() {
           <div className="kv">
             <div><span>Creator on record</span><b>{useMain ? (mainAddr ? `Your wallet · ${short(mainAddr)}` : 'your wallet') : doe ? `${doe.label} · ${short(doe.address)}` : 'a new Doe'}</b></div>
             <div><span>Your main wallet</span><b>{useMain ? 'on the record' : <Enc n={12} />}</b></div>
+            <div><span>Coin address</span><b>{vanity.ready && vanity.address ? <>{vanity.address.slice(0, 4)}…{vanity.address.slice(-7, -3)}<span style={{ color: 'var(--hl)' }}>doe</span></> : vanity.failed ? 'random' : <span className="muted">finding …doe · {Math.round(vanity.progress * 100)}%</span>}</b></div>
             <div><span>Venue</span><b>Pump.fun</b></div>
             <div><span>Paired with</span><b>${pair?.symbol || '…'}</b></div>
             <div><span>Holder rewards</span><b>{rewards ? 'on' : 'off'}</b></div>
