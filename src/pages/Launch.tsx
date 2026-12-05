@@ -193,7 +193,7 @@ export default function Launch() {
           <div className="kv">
             <div><span>Creator on record</span><b>{useMain ? (mainAddr ? `Your wallet · ${short(mainAddr)}` : 'your wallet') : doe ? `${doe.label} · ${short(doe.address)}` : 'a new Doe'}</b></div>
             <div><span>Your main wallet</span><b>{useMain ? 'on the record' : <Enc n={12} />}</b></div>
-            <div><span>Coin address</span><b>{vanity.ready && vanity.address ? <>{vanity.address.slice(0, 4)}…{vanity.address.slice(-7, -3)}<span style={{ color: 'var(--hl)' }}>doe</span></> : vanity.failed ? 'random' : <span className="muted">finding …doe · {Math.round(vanity.progress * 100)}%</span>}</b></div>
+            <div><span>Coin address</span><b>{vanity.address ? <>{vanity.address.slice(0, 4)}…{vanity.address.slice(-7, -3)}<span style={{ color: 'var(--hl)' }}>doe</span></> : vanity.shelf ? <>ends in <span style={{ color: 'var(--hl)' }}>doe</span> · ready</> : vanity.failed ? 'random' : <span className="muted">finding …doe · {Math.round(vanity.progress * 100)}%</span>}</b></div>
             <div><span>Venue</span><b>Pump.fun</b></div>
             <div><span>Paired with</span><b>${pair?.symbol || '…'}</b></div>
             <div><span>Holder rewards</span><b>{rewards ? 'on' : 'off'}</b></div>

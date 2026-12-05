@@ -30,30 +30,48 @@ function search(suffix: string): Search {
   return { promise, stop, tried: () => counts.reduce((a, b) => a + b, 0) };
 }
 
-/** Keeps one "…doe" address ready. `take` hands it over (waiting a while if the search is still going) and starts on the next. */
+/**
+ * Keeps one "…doe" address ready for the launch. The site keeps a shelf of them ready, so normally there is nothing to
+ * wait for: one is taken at the moment of launch. Only if the shelf is empty does this browser search for its own.
+ */
 export function useVanityMint() {
   const cur = useRef<Search | null>(null), found = useRef<Keypair | null>(null);
-  const [state, setState] = useState<{ ready: boolean; address: string | null; progress: number; failed: boolean }>({ ready: false, address: null, progress: 0, failed: false });
-  const begin = () => {
-    cur.current?.stop(); found.current = null; setState({ ready: false, address: null, progress: 0, failed: false });
+  const [state, setState] = useState<{ ready: boolean; address: string | null; progress: number; failed: boolean; shelf: boolean }>({ ready: false, address: null, progress: 0, failed: false, shelf: false });
+  const local = () => {
+    if (cur.current) return;
     const s = search(SUFFIX); cur.current = s;
-    s.promise.then((kp) => { if (cur.current !== s) return; found.current = kp; setState({ ready: true, address: kp.publicKey.toBase58(), progress: 1, failed: false }); })
+    s.promise.then((kp) => { if (cur.current !== s || found.current) return; found.current = kp; setState((x) => ({ ...x, ready: true, address: kp.publicKey.toBase58(), progress: 1 })); })
       .catch(() => { if (cur.current === s) setState((x) => ({ ...x, failed: true })); });
   };
+  const stopLocal = () => { cur.current?.stop(); cur.current = null; };
+  const check = () => fetch('/api/vanity').then((r) => r.json()).then((r: { ready: number }) => {
+    if (found.current) return;
+    if (r.ready > 0) { stopLocal(); setState((x) => ({ ...x, ready: true, shelf: true, progress: 1, failed: false })); }
+    else { setState((x) => ({ ...x, ready: false, shelf: false })); local(); }
+  }).catch(() => local());
   useEffect(() => {
-    begin();
+    check();
     // the chance of having found one by now, given how many have been tried
     const t = setInterval(() => { const s = cur.current; if (s && !found.current) setState((x) => (x.ready ? x : { ...x, progress: 1 - Math.exp(-s.tried() / ODDS) })); }, 700);
-    return () => { clearInterval(t); cur.current?.stop(); cur.current = null; };
+    return () => { clearInterval(t); stopLocal(); };
   }, []);
-  /** The address to launch with. Waits up to `waitMs` for the search; after that a plain random address is used. */
+  /** The address to launch with: the one already held, else one off the shelf, else this browser's own search (waiting up to `waitMs`), else a plain random one. */
   const take = async (waitMs = 45_000): Promise<{ mint: Keypair; vanity: boolean }> => {
+    if (found.current) return { mint: found.current, vanity: true };
+    try {
+      const r = await fetch('/api/vanity/take', { method: 'POST' });
+      if (r.ok) {
+        const j = await r.json() as { seed: string };
+        const kp = Keypair.fromSeed(Uint8Array.from(atob(j.seed), (c) => c.charCodeAt(0)));
+        if (kp.publicKey.toBase58().endsWith(SUFFIX)) { stopLocal(); found.current = kp; setState((x) => ({ ...x, ready: true, shelf: false, address: kp.publicKey.toBase58(), progress: 1 })); return { mint: kp, vanity: true }; }
+      }
+    } catch { /* fall through to this browser's own search */ }
+    local();
     const s = cur.current;
-    let kp = found.current;
-    if (!kp && s) kp = await Promise.race([s.promise.catch(() => null), new Promise<null>((r) => setTimeout(() => r(null), waitMs))]);
+    const kp = s ? await Promise.race([s.promise.catch(() => null), new Promise<null>((r) => setTimeout(() => r(null), waitMs))]) : null;
     return kp ? { mint: kp, vanity: true } : { mint: Keypair.generate(), vanity: false };
   };
-  /** Call once the address has gone out in a launch: an address is used once, so the search starts on the next. */
-  const spent = () => begin();
+  /** Call once the address has gone out in a launch: an address is used once, so the next launch gets a new one. */
+  const spent = () => { stopLocal(); found.current = null; setState({ ready: false, address: null, progress: 0, failed: false, shelf: false }); check(); };
   return { ...state, take, spent };
 }

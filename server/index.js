@@ -7,6 +7,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import WebSocket from 'ws';
+import { Worker } from 'node:worker_threads';
 import * as P from './pump.js';
 import { Connection, PublicKey, Keypair, Transaction, SystemProgram, VersionedTransaction, ComputeBudgetProgram, AddressLookupTableAccount } from '@solana/web3.js';
 import {
@@ -167,6 +168,43 @@ const coinInfo = (mint) => dexCache(mint, async () => {
     isPump: !!curve || /pump/i.test(pair?.dexId || '') || mint.endsWith('pump'), viaDoe: !!own?.live, createdAt: own?.createdAt || pair?.pairCreatedAt || null, solUsd: sol,
   };
 });
+
+// ---- Addresses ending in "doe", kept ready -------------------------------------------------------------------------
+// Coins launched here get an address that ends in "doe". Finding one takes about 195,000 tries, so a shelf of them is
+// kept ready and topped up in the background as they are handed out. The key behind an address is only good for
+// creating the coin at it, once: it controls nothing afterwards. Each is given to one launch and then forgotten.
+const VANITY = 'doe', SHELF = 10;
+db.vanity = (db.vanity || []).filter((v) => v?.seed && String(v.address || '').endsWith(VANITY));
+let grinding = false;
+function restock() {
+  const want = SHELF - db.vanity.length;
+  if (grinding || want <= 0) return;
+  grinding = true;
+  try {
+    const w = new Worker(new URL('./vanity-worker.js', import.meta.url));
+    const end = () => { if (!grinding) return; grinding = false; w.terminate(); setTimeout(restock, 1000); };
+    w.on('message', (m) => {
+      if (m.done) return end();
+      try {
+        const kp = Keypair.fromSeed(Uint8Array.from(m.seed));
+        if (kp.publicKey.toBase58() === m.address && m.address.endsWith(VANITY) && db.vanity.length < SHELF) { db.vanity.push({ seed: Buffer.from(m.seed).toString('base64'), address: m.address }); save(); }
+      } catch { /* skip a bad one */ }
+    });
+    w.on('error', (e) => { console.error('vanity', e?.message || e); grinding = false; setTimeout(restock, 30_000); });
+    w.postMessage({ suffix: VANITY, want });
+  } catch (e) { grinding = false; console.error('vanity', e?.message || e); }
+}
+restock();
+const vanityTaken = new Map(); // per visitor, so one person cannot empty the shelf
+app.get('/api/vanity', (_q, res) => res.json({ suffix: VANITY, ready: db.vanity.length }));
+app.post('/api/vanity/take', wrap(async (req, res) => {
+  const who = req.ip || 'x', now = Date.now(), mine = (vanityTaken.get(who) || []).filter((t) => now - t < 3600_000);
+  if (mine.length >= 5) return res.status(429).json({ error: 'Too many launches started from here in the last hour.' });
+  const v = db.vanity.shift();
+  if (!v) { restock(); return res.status(503).json({ error: 'None ready right now.' }); }
+  mine.push(now); vanityTaken.set(who, mine); save(); restock();
+  res.set('cache-control', 'no-store').json({ seed: v.seed, address: v.address, left: db.vanity.length });
+}));
 
 app.get('/api/config', wrap(async (_q, res) => res.json({
   feeBps: FEE_WALLET ? FEE_BPS : 0, feeWallet: FEE_WALLET?.toBase58() || null, pinata: !!PINATA_JWT, solUsd: await solUsd(), launches: Object.values(db.coins).filter((c) => c.live).length,
