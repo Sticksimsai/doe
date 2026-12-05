@@ -147,7 +147,7 @@ export default function Launch() {
           <fieldset>
             <legend>2 · Pairing and rewards</legend>
             <button type="button" className={`switch ${rewards ? 'on' : ''}`} onClick={() => setRewards(!rewards)} aria-pressed={rewards}>
-              <i /><span><b>Holder rewards</b><small>{rewards ? 'On. The fee that would go to the creator is paid out to holders by Pump.fun. This cannot be changed after launch.' : 'Off. The creator fee is paid to the Doe that launches the coin.'}</small></span>
+              <i /><span><b>Holder rewards</b><small>{rewards ? 'On. The fee that would go to the creator is paid out to holders by Pump.fun. This cannot be changed after launch.' : `Off. The creator fee builds up for ${useMain ? 'your connected wallet' : 'the Doe that launches the coin'}, to collect on Pump.fun. This cannot be changed after launch.`}</small></span>
             </button>
             <div className="field" style={{ marginTop: 14 }}><span>Paired with</span>
               <button type="button" className="pairbtn" onClick={() => setPicking(!picking)}>
