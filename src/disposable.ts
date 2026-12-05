@@ -7,7 +7,7 @@ import { api, signAndSend } from './api';
 
 const KEY = 'doe.wallets.v1';
 export type Doe = { address: string; secret: number[]; label: string; createdAt: number; backedUp: boolean };
-export type Held = { mint: string; amount: number; name: string | null; symbol: string | null; image: string | null; valueUsd: number | null; valueSol: number | null };
+export type Held = { mint: string; amount: number; name: string | null; symbol: string | null; image: string | null; valueUsd: number | null; valueSol: number | null; priceUsd?: number; change24h?: number | null; isPump?: boolean; viaDoe?: boolean; quoteSymbol?: string };
 export type Balances = { address: string; sol: number; solUsd: number; tokens: Held[]; emptyAccounts: number };
 
 const listeners = new Set<() => void>();
@@ -79,3 +79,20 @@ export async function payFee(d: Doe, signature: string) {
     if (f.txs.length) await signAndSend(f.txs, signer(d), { kind: 'fee' });
   } catch { /* the trade already went through */ }
 }
+
+/** A trade from a Doe: one transaction for a SOL-paired coin, two for a token-paired one. Doe's fee is paid from the leg that moved SOL. */
+export async function trade(d: Doe, body: Record<string, unknown>, solLeg: 'first' | 'last', onStep?: (s: string) => void) {
+  type Built = { txs: string[]; next?: Record<string, unknown>; step?: string };
+  const mint = String(body.mint);
+  let b = await api<Built>('/api/trade/build', { owner: d.address, ...body }), sig = '';
+  for (let i = 0; i < 3; i++) {
+    if (b.step) onStep?.(b.step);
+    if (b.txs.length) { const r = await signAndSend(b.txs, signer(d), { kind: 'trade', mint }); if (solLeg === 'last' || !sig) sig = r.signature; }
+    if (!b.next) break;
+    b = await api<Built>('/api/trade/build', { owner: d.address, ...body, ...b.next });
+  }
+  if (sig) await payFee(d, sig);
+  return sig;
+}
+export type Position = { costSol: number; boughtSol: number; soldSol: number; realizedSol: number; paid: boolean; first: number };
+export const positions = (address: string) => api<{ positions: Record<string, Position>; realizedSol: number; solUsd: number }>(`/api/positions/${address}`);

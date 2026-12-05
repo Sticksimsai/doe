@@ -273,9 +273,61 @@ app.get('/api/wallet/:address', wrap(async (req, res) => {
   const held = accs.filter((a) => a.raw > 0n && a.mint !== WSOL);
   const tokens = await Promise.all(held.slice(0, 40).map(async (a) => {
     const c = await coinInfo(a.mint).catch(() => null);
-    return { mint: a.mint, amount: a.ui, name: c?.name || null, symbol: c?.symbol || null, image: c?.image || null, valueUsd: c ? a.ui * c.priceUsd : null, valueSol: c ? a.ui * c.priceSol : null };
+    return { mint: a.mint, amount: a.ui, name: c?.name || null, symbol: c?.symbol || null, image: c?.image || null, valueUsd: c ? a.ui * c.priceUsd : null, valueSol: c ? a.ui * c.priceSol : null,
+      priceUsd: c?.priceUsd || 0, change24h: c?.change24h ?? null, isPump: !!c?.isPump, viaDoe: !!c?.viaDoe, quoteSymbol: c?.quoteSymbol || 'SOL' };
   }));
   res.json({ address: owner.toBase58(), sol: lamports / 1e9, solUsd: sol, tokens, emptyAccounts: accs.filter((a) => a.raw === 0n).length });
+}));
+
+// ── What a Doe paid for what it holds, worked out from its own history ─────────────
+// Every transaction the wallet made is read once and kept. Cost is tracked per token at average cost and follows
+// the money through hops: SOL into a pairing token, then the pairing token into a coin, carries the SOL cost along.
+const histCache = new Map();
+async function doeHistory(owner) {
+  const key = owner.toBase58(), have = histCache.get(key) || { newest: null, evs: [] };
+  const sigs = (await connection.getSignaturesForAddress(owner, { limit: 150, ...(have.newest ? { until: have.newest } : {}) })).filter((x) => !x.err);
+  const evs = [];
+  for (let i = 0; i < sigs.length; i += 5) {
+    const txs = await Promise.all(sigs.slice(i, i + 5).map((x) => connection.getTransaction(x.signature, { maxSupportedTransactionVersion: 0, commitment: 'confirmed' }).catch(() => null)));
+    txs.forEach((tx, k) => {
+      if (!tx?.meta) return;
+      const keys = [...tx.transaction.message.staticAccountKeys, ...(tx.meta.loadedAddresses?.writable || []), ...(tx.meta.loadedAddresses?.readonly || [])].map((a) => a.toBase58());
+      const idx = keys.indexOf(key); if (idx < 0) return;
+      const bal = {};
+      for (const [list, sign] of [[tx.meta.preTokenBalances, -1], [tx.meta.postTokenBalances, 1]]) for (const b of list || []) if (b.owner === key && b.mint !== WSOL) bal[b.mint] = (bal[b.mint] || 0) + sign * Number(b.uiTokenAmount?.uiAmountString || 0);
+      evs.push({ slot: tx.slot, t: (tx.blockTime || sigs[i + k].blockTime || 0) * 1000, dSol: (tx.meta.postBalances[idx] - tx.meta.preBalances[idx]) / 1e9, toks: Object.entries(bal).filter(([, d]) => Math.abs(d) > 1e-12) });
+    });
+  }
+  const all = [...have.evs, ...evs].sort((a, b) => a.slot - b.slot).slice(-600);
+  histCache.set(key, { newest: sigs[0]?.signature || have.newest, evs: all });
+  if (histCache.size > 400) histCache.delete(histCache.keys().next().value);
+  return all;
+}
+function costBasis(evs) {
+  const pos = {}, P_ = (m) => (pos[m] ||= { qty: 0, cost: 0, realized: 0, bought: 0, sold: 0, first: 0 });
+  for (const ev of evs) {
+    const ins = ev.toks.filter(([, d]) => d > 0), outs = ev.toks.filter(([, d]) => d < 0);
+    if (!ins.length && !outs.length) continue; // a load, a withdrawal or a fee: no position changes
+    const solOut = ev.dSol < -0.00001 ? -ev.dSol : 0, solIn = ev.dSol > 0.00001 ? ev.dSol : 0;
+    let moved = 0;
+    for (const [m, d] of outs) {
+      const p = P_(m), frac = p.qty > 0 ? Math.min(1, -d / p.qty) : 1, c = p.cost * frac;
+      p.cost -= c; p.qty = Math.max(0, p.qty + d); moved += c;
+      if (!ins.length && solIn > 0) { p.realized += solIn / outs.length - c; p.sold += solIn / outs.length; } // sold for SOL
+    }
+    for (const [m, d] of ins) { const p = P_(m); p.qty += d; p.cost += (solOut + moved) / ins.length; if (solOut > 0) p.bought += solOut / ins.length; if (!p.first) p.first = ev.t; }
+  }
+  return pos;
+}
+const posCache = cached(8000);
+app.get('/api/positions/:address', wrap(async (req, res) => {
+  const owner = pk(req.params.address, 'wallet');
+  res.json(await posCache(owner.toBase58(), async () => {
+    const pos = costBasis(await doeHistory(owner)), out = {};
+    let realized = 0;
+    for (const [m, p] of Object.entries(pos)) { realized += p.realized; out[m] = { costSol: p.cost, boughtSol: p.bought, soldSol: p.sold, realizedSol: p.realized, paid: p.bought > 0 || p.cost > 0, first: p.first }; }
+    return { positions: out, realizedSol: realized, solUsd: await solUsd() };
+  }));
 }));
 
 // ── Funding: main wallet -> disposable wallet, a plain SOL transfer ─────
@@ -431,6 +483,15 @@ app.post('/api/trade/build', wrap(async (req, res) => {
   const stage = Number(req.body?.stage) || 1;
   if ((curve && !curve.complete && curve.quote !== WSOL) || stage === 2) {
     return res.json(await tokenPairTrade({ owner, mint, side, amount: Number(req.body?.amount), pct: Math.min(100, Math.max(1, Math.round(Number(req.body?.percent) || 0))), slippage, stage, expected: req.body?.expected }));
+  }
+  if (side === 'sell' && !curve) {
+    const info = await coinInfo(mint.toBase58()).catch(() => null);
+    if (!info?.isPump) { // not a Pump.fun coin: a pairing token left in the Doe. Swap it straight to SOL.
+      const held = await tokenBalance(owner, mint, await tokenProgramOf(mint)), out = held.muln(parseInt(amount, 10)).divn(100);
+      if (out.lten(0)) throw httpErr(400, 'The disposable wallet holds none of this');
+      const sw = await swapAny(owner, mint.toBase58(), WSOL, out.toString(), Math.min(Math.round(slippage * 100), 1000));
+      return res.json({ txs: sw.txs, step: 'Swapping to SOL' });
+    }
   }
   const tx = await pumpportal({ publicKey: owner.toBase58(), action: side, mint: mint.toBase58(), amount, denominatedInSol, slippage, priorityFee: 0.0005, pool: 'auto' });
   res.json({ txs: [tx] });
