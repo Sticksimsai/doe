@@ -43,6 +43,7 @@ function Shell() {
             <NavLink to="/" end>Trade</NavLink>
             <NavLink to="/tokens">Tokens</NavLink>
             <NavLink to="/launch">Launch</NavLink>
+            <NavLink to="/flywheel">Flywheel</NavLink>
             <NavLink to="/wallets">My Does</NavLink>
             <NavLink to="/how">How it works</NavLink>
           </nav>

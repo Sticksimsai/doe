@@ -981,13 +981,24 @@ async function flywheelRound({ mint = FW.mint, dry = !FW.live } = {}) {
 }
 if (FW.mint && fwKey) {
   console.log(`flywheel: ${FW.live ? 'LIVE' : 'planning only'} · wallet ${fwKey.publicKey.toBase58()} · every ${FW.everyMin} min`);
-  if (FW.live) setInterval(() => flywheelRound().then((r) => console.log('flywheel round', JSON.stringify(r).slice(0, 600))).catch((e) => console.error('flywheel', e?.message || e)), FW.everyMin * 60_000);
+  if (FW.live) setInterval(() => { fwLast = Date.now(); return flywheelRound().then((r) => console.log('flywheel round', JSON.stringify(r).slice(0, 600))).catch((e) => console.error('flywheel', e?.message || e)); }, FW.everyMin * 60_000);
 }
+const fwLive = cached(60_000), fwSlow = cached(5 * 60_000);
+let fwLast = Date.now();
 app.get('/api/flywheel', wrap(async (_q, res) => {
   const wallet = fwKey?.publicKey.toBase58() || null;
-  const vault = wallet ? await pumpSdk.getCreatorVaultBalanceBothPrograms(fwKey.publicKey).then((b) => Number(b.toString()) / LAM).catch(() => null) : null;
-  res.json({ on: !!(FW.mint && fwKey), live: FW.live, mint: FW.mint || null, wallet, share: FW.share, everyMin: FW.everyMin, top: FW.top, minHold: FW.minHold, maxHolders: FW.maxHolders, minAgeMin: FW.minAgeMin,
-    waiting: vault, budget: db.flywheel.budget, claimed: db.flywheel.claimed, spent: db.flywheel.spent, rounds: db.flywheel.rounds.slice(0, 40) });
+  const [vault, picks, holders] = await Promise.all([
+    wallet ? fwLive('vault', () => pumpSdk.getCreatorVaultBalanceBothPrograms(fwKey.publicKey).then((b) => Number(b.toString()) / LAM)).catch(() => null) : null,
+    fwLive('picks', async () => { // what the next round would buy, with a picture and the share each gets
+      const p = await fwPicks(FW.mint);
+      return p.map((x) => ({ ...x, name: db.coins[x.mint]?.name || x.symbol, image: db.coins[x.mint]?.image || '' }));
+    }).catch(() => []),
+    FW.mint ? fwSlow('holders', () => fwHolders(FW.mint, wallet ? [wallet] : []).then((h) => ({ count: h.list.length, seen: h.seen, top: h.list.slice(0, 6).map((x) => ({ owner: x.owner, share: x.share })) }))).catch(() => null) : null,
+  ]);
+  const candidates = Object.values(db.coins).filter((c) => c.live && c.mint !== FW.mint).length;
+  res.json({ on: !!(FW.mint && fwKey), live: FW.live, mint: FW.mint || null, wallet, share: FW.share, everyMin: FW.everyMin, top: FW.top, minHold: FW.minHold, maxHolders: FW.maxHolders, minAgeMin: FW.minAgeMin, minSol: FW.minSol,
+    waiting: vault, budget: db.flywheel.budget, claimed: db.flywheel.claimed, spent: db.flywheel.spent, picks, holders, candidates, solUsd: await solUsd().catch(() => 0),
+    nextAt: FW.mint && fwKey && FW.live ? fwLast + FW.everyMin * 60_000 : null, rounds: db.flywheel.rounds.slice(0, 40) });
 }));
 
 const diag = (fn) => async (req, res) => { try { res.json(await fn(req.query)); } catch (e) { res.json({ threw: String(e?.message || e).slice(0, 600), name: e?.name }); } };
