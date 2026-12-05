@@ -568,7 +568,8 @@ app.post('/api/launch/build', wrap(async (req, res) => {
   let rq;
   try { rq = await pumpSdk.resolveQuoteMint(solPair ? P.SOL_MINT : quote); } catch (e) { throw httpErr(400, 'Pump.fun does not accept that token as a pair right now. Pick another.'); }
   const bal = await connection.getBalance(owner);
-  if (stage === 1 && !b.tableTried && bal < (devBuy + 0.035) * 1e9) throw httpErr(400, `The disposable wallet needs about ${(devBuy + 0.035).toFixed(3)} SOL for this launch and holds ${(bal / 1e9).toFixed(3)}.`);
+  const need = devBuy + (devBuy > 0 && !solPair ? 0.045 : 0.035); // a token pair's first buy adds a swap and, once per pair, a small lookup table
+  if (stage === 1 && !b.tableTried && bal < need * 1e9) throw httpErr(400, `The disposable wallet needs about ${need.toFixed(3)} SOL for this launch and holds ${(bal / 1e9).toFixed(3)}.`);
 
   // A first buy on a token pair: make sure the pair has its lookup table, swap SOL into the pairing token,
   // then create the coin and buy in one transaction.
