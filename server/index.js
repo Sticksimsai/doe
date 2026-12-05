@@ -8,6 +8,7 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import WebSocket from 'ws';
 import { Worker } from 'node:worker_threads';
+import bs58 from 'bs58';
 import * as P from './pump.js';
 import { Connection, PublicKey, Keypair, Transaction, SystemProgram, VersionedTransaction, ComputeBudgetProgram, AddressLookupTableAccount } from '@solana/web3.js';
 import {
@@ -824,6 +825,159 @@ app.post('/api/send', wrap(async (req, res) => {
 }));
 
 // ── Read-only checks: build a transaction and simulate it, never send ──────────────
+// ---- The flywheel ---------------------------------------------------------------------------------------------------
+// Part of the main token's creator fee is spent buying the busiest coins launched here, and what it buys is sent to the
+// main token's larger holders. It runs from one wallet, which must be the main token's creator so the fee lands in it.
+// Off unless FLYWHEEL_MINT and FLYWHEEL_SECRET are set, and it only plans (sends nothing) until FLYWHEEL_LIVE=1.
+const FW = {
+  mint: process.env.FLYWHEEL_MINT || '', live: process.env.FLYWHEEL_LIVE === '1',
+  share: Math.min(1, Math.max(0, Number(process.env.FLYWHEEL_SHARE ?? 0.5))),       // of each fee claim, spent on buys
+  everyMin: Math.max(10, Number(process.env.FLYWHEEL_EVERY_MIN) || 60),
+  minSol: Math.max(0.02, Number(process.env.FLYWHEEL_MIN_SOL) || 0.1),              // smallest round worth running
+  top: Math.min(8, Math.max(1, Number(process.env.FLYWHEEL_TOP) || 3)),             // coins bought each round
+  minAgeMin: Math.max(0, Number(process.env.FLYWHEEL_MIN_AGE_MIN ?? 60)),           // a coin must be this old to be bought
+  minHold: Math.max(1, Number(process.env.FLYWHEEL_MIN_HOLD) || 1_000_000),         // main tokens a wallet needs to receive
+  maxHolders: Math.min(200, Math.max(1, Number(process.env.FLYWHEEL_MAX_HOLDERS) || 50)),
+};
+let fwKey = null;
+try {
+  const raw = (process.env.FLYWHEEL_SECRET || '').trim();
+  if (raw) fwKey = Keypair.fromSecretKey(raw.startsWith('[') ? Uint8Array.from(JSON.parse(raw)) : bs58.decode(raw));
+} catch { console.error('flywheel: FLYWHEEL_SECRET is not a valid key'); }
+db.flywheel = { budget: 0, claimed: 0, spent: 0, rounds: [], ...(db.flywheel || {}) };
+const RENT_ATA = 0.00204, LAM = 1e9;
+
+// Wallets that hold the main token, largest first. Pools, curves and other program-owned accounts are left out.
+async function fwHolders(mint, skip = []) {
+  const by = new Map(); let source = 'das';
+  try {
+    for (let page = 1; page <= 5; page++) {
+      const r = await getJson(RPC_URL, 15_000, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'getTokenAccounts', params: { mint, limit: 1000, page } }) });
+      const list = r?.result?.token_accounts; if (!Array.isArray(list)) throw new Error('no das');
+      for (const a of list) by.set(a.owner, (by.get(a.owner) || 0) + Number(a.amount || 0));
+      if (list.length < 1000) break;
+    }
+  } catch {
+    source = 'largest'; by.clear();
+    const top = (await connection.getTokenLargestAccounts(new PublicKey(mint))).value;
+    const infos = await connection.getMultipleParsedAccounts(top.map((t) => t.address));
+    top.forEach((t, i) => { const o = infos.value[i]?.data?.parsed?.info?.owner; if (o) by.set(o, (by.get(o) || 0) + Number(t.amount)); });
+  }
+  const dec = (await connection.getTokenSupply(new PublicKey(mint))).value.decimals, min = FW.minHold * 10 ** dec;
+  const list = [...by.entries()].filter(([o, a]) => a >= min && !skip.includes(o) && PublicKey.isOnCurve(new PublicKey(o).toBytes()))
+    .sort((a, b) => b[1] - a[1]).slice(0, FW.maxHolders).map(([owner, amount]) => ({ owner, amount }));
+  const total = list.reduce((n, h) => n + h.amount, 0);
+  return { source, decimals: dec, seen: by.size, total, list: list.map((h) => ({ ...h, share: total ? h.amount / total : 0 })) };
+}
+
+// The coins a round buys: launched here, live, old enough, paired with SOL, ranked by the last day's volume.
+async function fwPicks(mainMint) {
+  const now = Date.now(), own = Object.values(db.coins).filter((c) => c.live && c.mint !== mainMint && now - c.createdAt >= FW.minAgeMin * 60_000);
+  const infos = (await Promise.all(own.map((c) => coinInfo(c.mint).catch(() => null)))).filter(Boolean)
+    .filter((i) => i.volume24h > 0 && (i.quote === WSOL || i.graduated));
+  return infos.sort((a, b) => b.volume24h - a.volume24h).slice(0, FW.top).map((i) => ({ mint: i.mint, symbol: i.symbol, volume24h: i.volume24h, marketCap: i.marketCap }));
+}
+
+async function fwSend(b64) {
+  const raw = Buffer.from(b64, 'base64'); let out;
+  try { const tx = VersionedTransaction.deserialize(raw); tx.sign([fwKey]); out = tx.serialize(); }
+  catch { const tx = Transaction.from(raw); tx.partialSign(fwKey); out = tx.serialize(); }
+  const sig = await connection.sendRawTransaction(out, { skipPreflight: false, maxRetries: 5 });
+  for (let i = 0; i < 45; i++) {
+    await new Promise((ok) => setTimeout(ok, i < 6 ? 400 : 900));
+    const st = (await connection.getSignatureStatuses([sig]).catch(() => null))?.value?.[0];
+    if (st?.err) throw new Error('failed on-chain');
+    if (st && (st.confirmationStatus === 'confirmed' || st.confirmationStatus === 'finalized')) return sig;
+  }
+  throw new Error('not confirmed in time');
+}
+
+// Sends everything the flywheel wallet holds of one coin to the holders, in proportion to what each holds.
+async function fwDistribute(mint, holders, dry) {
+  const m = new PublicKey(mint), program = await tokenProgramOf(m), have = await tokenBalance(fwKey.publicKey, m, program);
+  if (have.lten(0) || !holders.list.length) return null;
+  const dec = (await connection.getTokenSupply(m)).value.decimals, from = getAssociatedTokenAddressSync(m, fwKey.publicKey, true, program);
+  const rows = holders.list.map((h) => ({ owner: new PublicKey(h.owner), amount: BigInt(have.toString()) * BigInt(Math.round(h.share * 1e9)) / 1_000_000_000n }))
+    .filter((r) => r.amount > 0n).map((r) => ({ ...r, ata: getAssociatedTokenAddressSync(m, r.owner, true, program) }));
+  const exists = []; for (let i = 0; i < rows.length; i += 90) exists.push(...(await connection.getMultipleAccountsInfo(rows.slice(i, i + 90).map((r) => r.ata))).map(Boolean));
+  const opened = exists.filter((x) => !x).length, out = { mint, tokens: Number(have.toString()) / 10 ** dec, recipients: rows.length, opened, sigs: [] };
+  if (dry) return out;
+  for (let i = 0; i < rows.length; i += 5) {
+    const ixs = rows.slice(i, i + 5).flatMap((r) => [
+      createAssociatedTokenAccountIdempotentInstruction(fwKey.publicKey, r.ata, r.owner, m, program),
+      createTransferCheckedInstruction(from, m, r.ata, fwKey.publicKey, r.amount, dec, [], program)]);
+    try { out.sigs.push(await fwSend(await P.unsigned(connection, fwKey.publicKey, ixs, 260_000, 150_000))); }
+    catch (e) { out.error = String(e?.message || e).slice(0, 140); break; } // whatever is left goes out next round
+  }
+  return out;
+}
+
+let fwBusy = false;
+async function flywheelRound({ mint = FW.mint, dry = !FW.live } = {}) {
+  if (!mint) throw new Error('No main token set');
+  if (!dry && !fwKey) throw new Error('No flywheel wallet set');
+  if (fwBusy) throw new Error('A round is already running');
+  fwBusy = true;
+  const round = { at: Date.now(), dry, claimed: 0, buys: [], drops: [], note: '' };
+  try {
+    const wallet = fwKey?.publicKey || null;
+    // 1. collect the creator fee and set this round's share of it aside
+    const vault = wallet ? Number((await pumpSdk.getCreatorVaultBalanceBothPrograms(wallet)).toString()) / LAM : 0;
+    if (vault >= 0.01) {
+      if (!dry) {
+        const ixs = await pumpSdk.collectCoinCreatorFeeInstructions(wallet, wallet);
+        round.claimTx = await fwSend(await P.unsigned(connection, wallet, ixs, 300_000, 150_000));
+        db.flywheel.claimed += vault; db.flywheel.budget += vault * FW.share; save();
+      }
+      round.claimed = vault;
+    }
+    const budget = dry ? db.flywheel.budget + vault * FW.share : db.flywheel.budget;
+    // 2. who receives, and what gets bought
+    const holders = await fwHolders(mint, wallet ? [wallet.toBase58()] : []), picks = await fwPicks(mint);
+    round.holders = holders.list.length; round.budget = budget;
+    const rent = holders.list.length * picks.length * RENT_ATA, buySol = budget - rent - 0.01;
+    if (!holders.list.length) round.note = 'No holders above the minimum yet.';
+    else if (!picks.length) round.note = 'No coin launched here qualifies yet.';
+    else if (buySol < FW.minSol) round.note = `Waiting for more fees: ${budget.toFixed(3)} SOL set aside, a round needs ${(FW.minSol + rent + 0.01).toFixed(3)}.`;
+    else {
+      // 3. buy each pick with an equal part
+      const per = Math.floor((buySol / picks.length) * 1e4) / 1e4;
+      for (const pick of picks) {
+        const b = { ...pick, sol: per };
+        if (!dry) {
+          try {
+            b.tx = await fwSend(await pumpportal({ publicKey: wallet.toBase58(), action: 'buy', mint: pick.mint, amount: per, denominatedInSol: 'true', slippage: 15, priorityFee: 0.0005, pool: 'auto' }));
+            db.flywheel.budget -= per; db.flywheel.spent += per; save();
+          } catch (e) { b.error = String(e?.message || e).slice(0, 140); }
+        }
+        round.buys.push(b);
+      }
+    }
+    // 4. send out everything the wallet holds of any coin launched here (this also finishes a round that was cut short)
+    if (wallet && holders.list.length) {
+      for (const c of Object.values(db.coins).filter((x) => x.live && x.mint !== mint)) {
+        const d = await fwDistribute(c.mint, holders, dry).catch((e) => ({ mint: c.mint, error: String(e?.message || e).slice(0, 140) }));
+        if (!d) continue;
+        if (!dry && d.opened) { db.flywheel.budget = Math.max(0, db.flywheel.budget - d.opened * RENT_ATA); save(); }
+        round.drops.push({ ...d, symbol: c.symbol });
+      }
+    }
+  } catch (e) { round.note = `Stopped: ${String(e?.message || e).slice(0, 160)}`; }
+  finally { fwBusy = false; }
+  if (!dry && (round.claimed || round.buys.length || round.drops.length)) { db.flywheel.rounds.unshift(round); db.flywheel.rounds = db.flywheel.rounds.slice(0, 200); save(); }
+  return round;
+}
+if (FW.mint && fwKey) {
+  console.log(`flywheel: ${FW.live ? 'LIVE' : 'planning only'} · wallet ${fwKey.publicKey.toBase58()} · every ${FW.everyMin} min`);
+  if (FW.live) setInterval(() => flywheelRound().then((r) => console.log('flywheel round', JSON.stringify(r).slice(0, 600))).catch((e) => console.error('flywheel', e?.message || e)), FW.everyMin * 60_000);
+}
+app.get('/api/flywheel', wrap(async (_q, res) => {
+  const wallet = fwKey?.publicKey.toBase58() || null;
+  const vault = wallet ? await pumpSdk.getCreatorVaultBalanceBothPrograms(fwKey.publicKey).then((b) => Number(b.toString()) / LAM).catch(() => null) : null;
+  res.json({ on: !!(FW.mint && fwKey), live: FW.live, mint: FW.mint || null, wallet, share: FW.share, everyMin: FW.everyMin, top: FW.top, minHold: FW.minHold, maxHolders: FW.maxHolders, minAgeMin: FW.minAgeMin,
+    waiting: vault, budget: db.flywheel.budget, claimed: db.flywheel.claimed, spent: db.flywheel.spent, rounds: db.flywheel.rounds.slice(0, 40) });
+}));
+
 const diag = (fn) => async (req, res) => { try { res.json(await fn(req.query)); } catch (e) { res.json({ threw: String(e?.message || e).slice(0, 600), name: e?.name }); } };
 app.get('/api/diag/quotes', diag(async () => {
   const list = await pumpSdk.fetchSupportedQuoteMints();
@@ -875,6 +1029,7 @@ app.get('/api/diag/atomic', diag(async (q) => {
   if (table) { out.size = (await P.unsignedV0(connection, payer, ixs, [table])).size; out.sim = await P.simulate(connection, payer, [ComputeBudgetProgram.setComputeUnitLimit({ units: 900_000 }), ...ixs], [table]); }
   return out;
 }));
+app.get('/api/diag/flywheel', diag(async (q) => { const mint = String(q.mint || FW.mint); return { config: { ...FW }, wallet: fwKey?.publicKey.toBase58() || null, holders: await fwHolders(mint).then((h) => ({ ...h, list: h.list.slice(0, 8), count: h.list.length })), picks: await fwPicks(mint), plan: await flywheelRound({ mint, dry: true }) }; }));
 app.get('/api/diag/portal', diag(async (q) => {
   const r = await fetch(PUMPPORTAL, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ publicKey: q.payer, action: q.side || 'buy', mint: q.mint, amount: q.side === 'sell' ? '100%' : Number(q.sol || 0.01), denominatedInSol: q.side === 'sell' ? 'false' : 'true', slippage: 25, priorityFee: 0.0005, pool: q.pool || 'auto' }) });
   if (r.status !== 200) return { status: r.status, body: (await r.text()).slice(0, 200) };
