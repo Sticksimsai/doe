@@ -289,7 +289,7 @@ app.get('/api/wallet/:address', wrap(async (req, res) => {
   const held = accs.filter((a) => a.raw > 0n && a.mint !== WSOL);
   const tokens = await Promise.all(held.slice(0, 40).map(async (a) => {
     const c = await coinInfo(a.mint).catch(() => null);
-    return { mint: a.mint, amount: a.ui, name: c?.name || null, symbol: c?.symbol || null, image: c?.image || null, valueUsd: c ? a.ui * c.priceUsd : null, valueSol: c ? a.ui * c.priceSol : null,
+    return { mint: a.mint, amount: a.ui, name: c?.name || null, symbol: c?.symbol || null, image: c?.image || null, valueUsd: c ? a.ui * c.priceUsd : null, valueSol: c && sol ? (a.ui * c.priceUsd) / sol : null, // SOL value from the USD price: a pair's native price is not always in SOL
       priceUsd: c?.priceUsd || 0, change24h: c?.change24h ?? null, isPump: !!c?.isPump, viaDoe: !!c?.viaDoe, quoteSymbol: c?.quoteSymbol || 'SOL' };
   }));
   res.json({ address: owner.toBase58(), sol: lamports / 1e9, solUsd: sol, tokens, emptyAccounts: accs.filter((a) => a.raw === 0n).length });
