@@ -16,6 +16,7 @@ import Coin from './pages/Coin';
 import Launch from './pages/Launch';
 import Tokens from './pages/Tokens';
 import Flywheel from './pages/Flywheel';
+import Log from './pages/Log';
 import Wallets from './pages/Wallets';
 import Docs from './pages/Docs';
 
@@ -46,6 +47,7 @@ function Shell() {
             <NavLink to="/flywheel">Flywheel</NavLink>
             <NavLink to="/wallets">My Does</NavLink>
             <NavLink to="/how">How it works</NavLink>
+            <NavLink to="/log">Log</NavLink>
           </nav>
           <a className="xlink" href="https://x.com/doewallets" target="_blank" rel="noreferrer" aria-label="Doe on X"><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path fill="currentColor" d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z"/></svg></a>
           <ConnectButton />
@@ -71,6 +73,7 @@ function Shell() {
           <Route path="/launch" element={<Launch />} />
           <Route path="/tokens" element={<Tokens />} />
           <Route path="/flywheel" element={<Flywheel />} />
+          <Route path="/log" element={<Log />} />
           <Route path="/wallets" element={<Wallets />} />
           <Route path="/how" element={<Docs />} />
           <Route path="*" element={<div className="wrap page"><h2>Nothing on file</h2><p className="muted" style={{ marginTop: 12 }}><Link to="/">Back to the start</Link></p></div>} />
@@ -78,7 +81,7 @@ function Shell() {
       </main>
       <footer><div className="wrap">
         <div><Logo /><p>Doe builds transactions and relays them. It never holds your keys or your coins. Disposable wallets limit what a bad coin can reach. They do not make you anonymous.</p></div>
-        <nav><Link to="/">Trade</Link><Link to="/tokens">Tokens</Link><Link to="/launch">Launch</Link><Link to="/wallets">My Does</Link><Link to="/flywheel">Flywheel</Link><Link to="/how">How it works</Link><a href="https://x.com/doewallets" target="_blank" rel="noreferrer">X</a></nav>
+        <nav><Link to="/">Trade</Link><Link to="/tokens">Tokens</Link><Link to="/launch">Launch</Link><Link to="/wallets">My Does</Link><Link to="/flywheel">Flywheel</Link><Link to="/how">How it works</Link><Link to="/log">Build log</Link><a href="https://x.com/doewallets" target="_blank" rel="noreferrer">X</a></nav>
       </div></footer>
     </Cfg.Provider>
   );

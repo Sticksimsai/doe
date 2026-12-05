@@ -761,3 +761,30 @@ a.tilt { display: block; text-decoration: none; }
 .dpick.sm .dpick-btn { height: 34px; padding: 0 10px; gap: 8px; } .dpick.sm b { font-size: 14.5px; } .dpick.sm span { font-size: 12px; }
 .dpick.sm .dpick-list { left: auto; right: 0; }
 .dpick.sm .dpick-btn em { display: none; } .dpick.sm .dpick-list { min-width: 290px; }
+
+/* the public build log */
+.bl-stats { display: grid; grid-template-columns: repeat(4, 1fr); border: 1px solid var(--line-2); background: var(--card); margin-bottom: 22px; }
+.bl-stats div { padding: 18px 20px; border-right: 1px solid var(--line-2); } .bl-stats div:last-child { border-right: 0; }
+.bl-stats span { display: block; font: 500 10.5px var(--mono); letter-spacing: .14em; text-transform: uppercase; color: var(--muted); } .bl-stats b { display: block; font: 400 46px/1 var(--display); margin-top: 8px; }
+.bl-grid { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 26px; align-items: start; }
+.bl-tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 18px; }
+.bl-tabs button { display: flex; align-items: center; gap: 8px; background: #080a0a; border: 1px solid var(--line-2); color: var(--muted); padding: 8px 12px; font: 500 11.5px var(--mono); letter-spacing: .1em; text-transform: uppercase; cursor: pointer; }
+.bl-tabs button i { font-style: normal; color: var(--faint); } .bl-tabs button:hover { border-color: var(--hl); color: var(--ink); }
+.bl-tabs button.on { background: var(--hl); border-color: var(--hl); color: #03130a; } .bl-tabs button.on i { color: #03130a; opacity: .6; }
+.bl-day { margin-bottom: 26px; }
+.bl-day h3 { display: flex; justify-content: space-between; align-items: baseline; font: 400 24px var(--display); text-transform: uppercase; letter-spacing: .03em; padding-bottom: 10px; border-bottom: 1px solid var(--line-2); }
+.bl-day h3 em { font: 500 10.5px var(--mono); font-style: normal; letter-spacing: .14em; color: var(--faint); }
+.bl-e { display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 16px; padding: 16px 0 16px 14px; border-bottom: 1px solid var(--line-2); border-left: 2px solid var(--line-2); margin-left: 4px; transition: background .2s, border-color .2s; }
+.bl-e:hover { background: rgba(157,255,200,.025); } .bl-e.fix { border-left-color: var(--hl); } .bl-e.open { border-left-color: #e6c15a; border-left-style: dashed; }
+.bl-m em, .bl-m time { display: block; font: 500 10.5px var(--mono); font-style: normal; letter-spacing: .08em; color: var(--faint); } .bl-m time { margin-top: 4px; color: var(--muted); }
+.bl-t { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 6px; } .bl-t b { font: 600 16px var(--sans, inherit); color: var(--ink); }
+.bl-t u { text-decoration: none; font: 600 9.5px var(--mono); letter-spacing: .14em; text-transform: uppercase; padding: 3px 7px; border: 1px solid var(--line-2); color: var(--muted); }
+.bl-e.fix .bl-t u { color: #03130a; background: var(--hl); border-color: var(--hl); } .bl-e.open .bl-t u { color: #e6c15a; border-color: currentColor; }
+.bl-e p { color: var(--muted); font-size: 14.5px; line-height: 1.55; max-width: 640px; }
+.bl-todo { position: sticky; top: 90px; border: 1px dashed rgba(157,255,200,.35); background: #090c0b; padding: 20px; }
+.bl-th { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; } .bl-th b { font: 400 24px var(--display); text-transform: uppercase; }
+.bl-td { display: grid; grid-template-columns: 24px 1fr; gap: 8px; padding: 11px 0; border-top: 1px solid var(--line-2); } .bl-td:first-of-type { margin-top: 12px; }
+.bl-td em { font: 500 10.5px var(--mono); font-style: normal; color: var(--faint); padding-top: 2px; } .bl-td b { display: block; font-weight: 500; font-size: 14px; }
+.bl-td span { display: block; font: 500 10.5px var(--mono); letter-spacing: .08em; text-transform: uppercase; color: #e6c15a; margin-top: 3px; }
+@media (max-width: 900px) { .bl-grid { grid-template-columns: 1fr; } .bl-todo { position: static; } .bl-stats { grid-template-columns: 1fr 1fr; } .bl-stats div:nth-child(2) { border-right: 0; } .bl-stats div:nth-child(-n+2) { border-bottom: 1px solid var(--line-2); } }
+@media (max-width: 560px) { .bl-e { grid-template-columns: 1fr; gap: 6px; } .bl-m { display: flex; gap: 12px; } .bl-m time { margin-top: 0; } }
