@@ -5,13 +5,13 @@ import { useWalletModal } from '@solana/wallet-adapter-react-ui';
 import { api, ago, qty, short, sol, solscan, usd, signAndSend } from '../api';
 import * as D from '../disposable';
 import type { Doe, Balances, Held } from '../disposable';
-import { Cipher, Copy, DoeCard, DoeSetup, Out, Thumb, useDoes, useToast } from '../ui';
+import { Cipher, Copy, DoeId, DoeSetup, Out, Thumb, useDoes, useToast } from '../ui';
 
 const amt = (n: number) => (n > 0 && n < 0.01 ? n.toPrecision(2) : n < 1000 ? n.toLocaleString('en-US', { maximumFractionDigits: n < 10 ? 3 : 1 }) : qty(n));
 const signed = (n: number, f: (v: number) => string) => `${n >= 0 ? '+' : '−'}${f(Math.abs(n))}`;
 const slip = () => { try { const v = Number(localStorage.getItem('doe.slippage')); return [10, 25, 50].includes(v) ? v : 25; } catch { return 25; } };
 
-function DoePanel({ d, main, needMain }: { d: Doe; main: string | null; needMain: () => void }) {
+function DoePanel({ d, main, needMain, index }: { d: Doe; main: string | null; needMain: () => void; index: number }) {
   const { signTransaction } = useWallet();
   const toast = useToast();
   const nav = useNavigate();
@@ -97,7 +97,7 @@ function DoePanel({ d, main, needMain }: { d: Doe; main: string | null; needMain
   return (
     <div className="card dp">
       <div className="dp-head">
-        <div className="dp-card"><DoeCard label={d.label} address={d.address} sol={bal?.sol ?? null} ghost={false} /></div>
+        <div className="dp-card"><DoeId label={d.label} address={d.address} sol={bal?.sol ?? null} createdAt={d.createdAt} n={index + 1} /></div>
         <div className="dp-sum">
           <div className="dp-title"><b>{d.label}</b><Copy text={d.address}>{short(d.address, 6)}</Copy><span className={d.backedUp ? 'tag ok' : 'tag warn'}>{d.backedUp ? 'Backed up' : 'Not backed up'}</span><span className="live"><i />Live</span></div>
           <div className="dp-stats">
@@ -170,7 +170,7 @@ export default function Wallets() {
       {msg && <p className="msg ok" style={{ margin: '0 0 14px' }}>{msg}</p>}
 
       {all.length ? (
-        <div className="dp-list">{all.map((d) => <DoePanel key={d.address} d={d} main={main} needMain={() => setVisible(true)} />)}</div>
+        <div className="dp-list">{all.map((d, index) => <DoePanel key={d.address} d={d} index={index} main={main} needMain={() => setVisible(true)} />)}</div>
       ) : (
         <div className="card" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 20, flexWrap: 'wrap' }}>
           <div><h3>No Does in this browser</h3><p className="muted" style={{ marginTop: 8 }}>A Doe is a throwaway wallet that launches and trades for you. Make one here, or when you first buy or launch.</p></div>

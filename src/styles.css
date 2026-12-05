@@ -549,7 +549,6 @@ a.tilt { display: block; text-decoration: none; }
 .dp { padding: 22px; }
 .dp-head { display: grid; grid-template-columns: 300px 1fr; gap: 26px; align-items: center; padding-bottom: 20px; border-bottom: 1px solid var(--line-2); }
 .dp-card { display: grid; place-items: center; }
-.dp-card > * { transform: scale(.86); transform-origin: center; margin: -14px -22px; }
 .dp-title { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .dp-title > b { font: 400 34px/1 var(--display); text-transform: uppercase; }
 .live { margin-left: auto; display: inline-flex; align-items: center; gap: 7px; font: 500 10.5px var(--mono); letter-spacing: .14em; text-transform: uppercase; color: var(--hl); }
@@ -651,3 +650,29 @@ a.tilt { display: block; text-decoration: none; }
 @media (max-width: 1000px) { .tk-layout { grid-template-columns: 1fr; } .tk-wire { position: static; } .tk-wire ul { max-height: 300px; } .tk-grid.home { grid-template-columns: repeat(2, 1fr); } }
 @media (max-width: 640px) { .tk-stats { grid-template-columns: repeat(2, 1fr); } .tk-stats > div:nth-child(2) { border-right: 0; } .tk-stats > div:nth-child(-n+2) { border-bottom: 1px solid var(--line-2); } .tk-stats b { font-size: 28px; }
   .tk-grid, .tk-grid.home { grid-template-columns: repeat(2, 1fr); gap: 10px; } .wire-strip em { display: none; } }
+
+/* a Doe as an ID on a case file */
+.did { position: relative; width: 300px; max-width: 100%; border-radius: 14px; overflow: hidden; background: linear-gradient(135deg, #131c19 0%, #090d0c 55%, #0d1714 100%); border: 1px solid rgba(157,255,200,.42);
+  box-shadow: 0 30px 60px -18px #000, 0 0 50px -14px rgba(157,255,200,.3), inset 0 1px 0 rgba(255,255,255,.07); }
+.did::before { content: ''; position: absolute; inset: 0; background: repeating-linear-gradient(115deg, rgba(157,255,200,.04) 0 1px, transparent 1px 7px); pointer-events: none; }
+.did-holo { position: absolute; inset: 0; pointer-events: none; mix-blend-mode: screen; opacity: .45; transition: opacity .3s;
+  background: radial-gradient(220px circle at var(--px, 30%) var(--py, 20%), rgba(157,255,200,.32), rgba(120,200,255,.14) 38%, transparent 68%); }
+.did:hover .did-holo { opacity: .9; }
+.did-top { position: relative; display: flex; justify-content: space-between; padding: 8px 14px; background: var(--hl); color: #03130a; font: 600 9.5px var(--mono); letter-spacing: .18em; text-transform: uppercase; }
+.did-body { position: relative; display: flex; gap: 14px; padding: 14px; }
+.did-mug { position: relative; width: 96px; height: 116px; flex: none; background: #000; border: 1px solid rgba(157,255,200,.25); overflow: hidden; }
+.did-mug img { width: 100%; height: 100%; object-fit: cover; display: block; filter: contrast(1.08); }
+.did-mug i { position: absolute; width: 9px; height: 9px; border: 1.5px solid var(--hl); }
+.did-mug .c1 { left: 4px; top: 4px; border-right: 0; border-bottom: 0; } .did-mug .c2 { right: 4px; top: 4px; border-left: 0; border-bottom: 0; }
+.did-mug .c3 { left: 4px; bottom: 4px; border-right: 0; border-top: 0; } .did-mug .c4 { right: 4px; bottom: 4px; border-left: 0; border-top: 0; }
+.did-mug u { position: absolute; left: 0; right: 0; height: 26px; top: -26px; background: linear-gradient(180deg, transparent, rgba(157,255,200,.4), transparent); animation: did-scan 3.6s linear infinite; }
+@keyframes did-scan { 0% { top: -26px; } 70%, 100% { top: 116px; } }
+.did-mug em { position: absolute; left: 0; right: 0; bottom: 0; padding: 3px 0; text-align: center; background: rgba(0,0,0,.72); font: 500 7.5px var(--mono); font-style: normal; letter-spacing: .2em; text-transform: uppercase; color: var(--hl); }
+.did dl { display: grid; grid-template-columns: auto 1fr; gap: 6px 10px; margin: 0; align-content: center; min-width: 0; }
+.did dt { font: 500 8px var(--mono); letter-spacing: .16em; text-transform: uppercase; color: var(--muted); padding-top: 3px; }
+.did dd { margin: 0; font: 500 12.5px var(--mono); text-transform: uppercase; letter-spacing: .03em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.did dd.hl { color: var(--hl); }
+.did-foot { position: relative; display: flex; align-items: center; gap: 12px; padding: 8px 14px 10px; border-top: 1px dashed rgba(157,255,200,.22); }
+.did-bars { display: flex; align-items: stretch; gap: 1.5px; height: 18px; flex: none; } .did-bars i { background: var(--ink); opacity: .85; }
+.did-mrz { font: 500 9px var(--mono); letter-spacing: .12em; color: var(--muted); white-space: nowrap; overflow: hidden; }
+@media (prefers-reduced-motion: reduce) { .did-mug u { animation: none; display: none; } }

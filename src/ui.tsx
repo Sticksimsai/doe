@@ -354,6 +354,29 @@ export function DoeCard({ label = 'Doe 01', address, sol: bal, big = false, ghos
   );
 }
 
+const ago = (ms: number) => { const s = Math.max(0, (Date.now() - ms) / 1000); return s < 90 ? 'a minute ago' : s < 3600 ? `${Math.round(s / 60)} min ago` : s < 86400 ? `${Math.round(s / 3600)} h ago` : `${Math.round(s / 86400)} d ago`; };
+/** A Doe drawn as an ID on a case file: the censored subject, what it holds, and a strip unique to its address. */
+export function DoeId({ label, address, sol: bal, createdAt, n = 1 }: { label: string; address: string; sol?: number | null; createdAt?: number; n?: number }) {
+  const bars = Array.from(address.slice(0, 34)).map((ch) => 1 + (ch.charCodeAt(0) % 4));
+  return (
+    <Tilt className="did" max={8}>
+      <div className="did-holo" />
+      <div className="did-top"><span>Doe · disposable wallet</span><span>N° {String(n).padStart(4, '0')}</span></div>
+      <div className="did-body">
+        <div className="did-mug"><img src="/logo-512.png?v=2" alt="" /><i className="c1" /><i className="c2" /><i className="c3" /><i className="c4" /><u /><em>Unidentified</em></div>
+        <dl>
+          <dt>Name</dt><dd>{label}</dd>
+          <dt>Wallet</dt><dd>{address.slice(0, 4)}…{address.slice(-4)}</dd>
+          <dt>Issued</dt><dd>{createdAt ? ago(createdAt) : 'in your browser'}</dd>
+          <dt>Holds</dt><dd className="hl">{bal === undefined || bal === null ? '…' : `${bal.toFixed(3)} SOL`}</dd>
+          <dt>Expires</dt><dd>when binned</dd>
+        </dl>
+      </div>
+      <div className="did-foot"><span className="did-bars">{bars.map((w, i) => <i key={i} style={{ width: w }} />)}</span><span className="did-mrz">{address.slice(0, 14).toUpperCase()}&lt;&lt;DOE&lt;&lt;JOHN&lt;&lt;</span></div>
+    </Tilt>
+  );
+}
+
 /** A lattice of points lit by two drifting waves that interfere: the "quantum" backdrop of the hero. */
 export function WaveField() {
   const ref = useRef<HTMLCanvasElement>(null);
