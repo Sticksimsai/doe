@@ -8,7 +8,7 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import WebSocket from 'ws';
 import * as P from './pump.js';
-import { Connection, PublicKey, Keypair, Transaction, SystemProgram, VersionedTransaction, ComputeBudgetProgram } from '@solana/web3.js';
+import { Connection, PublicKey, Keypair, Transaction, SystemProgram, VersionedTransaction, ComputeBudgetProgram, AddressLookupTableAccount } from '@solana/web3.js';
 import {
   TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID, getAssociatedTokenAddressSync,
   createAssociatedTokenAccountIdempotentInstruction, createTransferCheckedInstruction, createCloseAccountInstruction,
@@ -370,8 +370,8 @@ async function tokenBalance(owner, mint, program) {
   const r = await connection.getTokenAccountBalance(ata).catch(() => null);
   return new P.BN(r?.value?.amount || '0');
 }
-async function mustSimulate(owner, ixs, what) {
-  const sim = await P.simulate(connection, owner, [ComputeBudgetProgram.setComputeUnitLimit({ units: 900_000 }), ...ixs]);
+async function mustSimulate(owner, ixs, what, tables) {
+  const sim = await P.simulate(connection, owner, [ComputeBudgetProgram.setComputeUnitLimit({ units: 900_000 }), ...ixs], tables);
   if (sim.err) { console.error('simulate', what, JSON.stringify(sim.err), sim.logs.slice(-5).join(' | ')); const l = sim.logs.join(' ');
     if (/insufficient (lamports|funds)/i.test(l)) throw httpErr(400, 'Not enough in the disposable wallet for this.');
     if (/slippage|TooMuchSolRequired|TooLittleSolReceived|ExceededSlippage/i.test(l)) throw httpErr(400, 'The price moved more than your slippage allows. Raise the slippage or try again.');
@@ -494,6 +494,41 @@ app.post('/api/sweep/build', wrap(async (req, res) => {
 // ── Launch a Pump.fun coin from a disposable wallet ──────────────────────
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 4 * 1024 * 1024 } });
 const EXT = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp' };
+// ── Create and first buy in one transaction, for a coin paired with a token ───────────────
+// The two together are too large for a plain transaction. A lookup table holds the accounts that are the same
+// for every launch on a pair, which brings it under the limit. One table per pair, made once by the first Doe
+// that needs it, then frozen: nobody can change or close it, and every later launch on that pair reuses it.
+async function createBuyIxs({ mint, owner, name, symbol, uri, holderReward, rq, quoteAmount }) {
+  const [global, feeConfig, quoteControl] = await Promise.all([pumpSdk.fetchGlobal(), pumpSdk.fetchFeeConfig(), pumpSdk.fetchQuoteControl()]);
+  const amount = P.getBuyTokenAmountFromSolAmount({ global, feeConfig, mintSupply: null, bondingCurve: null, amount: quoteAmount, quoteMint: rq.mint, quoteControl, ...(rq.pumpQuote ? { pumpQuote: rq.pumpQuote.curve } : {}) });
+  return P.PUMP_SDK.createV2AndBuyV2Instructions({ mint, name, symbol, uri, creator: owner, user: owner, mayhemMode: false, holderReward,
+    quoteMint: rq.mint, quoteTokenProgram: rq.quoteTokenProgram, ...(rq.pumpQuote ? { pumpQuote: rq.pumpQuote.accounts } : {}), global, amount, quoteAmount, slippage: 1 });
+}
+const wantedCache = cached(10 * 60_000);
+// The accounts that do not depend on the coin or the wallet: whatever two unrelated launches have in common.
+const tableWanted = (rq) => wantedCache(rq.mint.toBase58(), async () => {
+  const sets = [];
+  for (const holderReward of [true, false]) for (let i = 0; i < 2; i++) {
+    const ixs = await createBuyIxs({ mint: Keypair.generate().publicKey, owner: Keypair.generate().publicKey, name: 'x', symbol: 'X', uri: 'https://x.x/x.json', holderReward, rq, quoteAmount: new P.BN(1_000_000) });
+    const top = new Set(ixs.map((ix) => ix.programId.toBase58())); // a program a transaction calls directly cannot come from a table
+    sets.push(new Set(ixs.flatMap((ix) => ix.keys.map((k) => k.pubkey.toBase58())).filter((k) => !top.has(k))));
+  }
+  const both = (a, b) => [...a].filter((k) => b.has(k));
+  return [...new Set([...both(sets[0], sets[1]), ...both(sets[2], sets[3])])].sort().slice(0, 24);
+});
+async function usableTable(address, wanted) {
+  if (!address) return null;
+  for (let i = 0; i < 8; i++) {
+    const r = await connection.getAddressLookupTable(new PublicKey(address)).catch(() => null), t = r?.value;
+    if (!t) { if (i > 3) return null; await new Promise((ok) => setTimeout(ok, 500)); continue; }
+    const have = new Set(t.state.addresses.map((a) => a.toBase58()));
+    if (t.state.authority || !wanted.every((k) => have.has(k)) || String(t.state.deactivationSlot) !== '18446744073709551615') return null; // must be frozen, live and complete
+    if ((r.context?.slot ?? Infinity) > t.state.lastExtendedSlot) return t;
+    await new Promise((ok) => setTimeout(ok, 450)); // a table can be used from the slot after it was filled
+  }
+  return null;
+}
+
 app.post('/api/upload', upload.single('file'), wrap(async (req, res) => {
   const ext = EXT[req.file?.mimetype];
   if (!ext) throw httpErr(400, 'Use a PNG, JPG, GIF or WebP image under 4 MB');
@@ -533,14 +568,28 @@ app.post('/api/launch/build', wrap(async (req, res) => {
   let rq;
   try { rq = await pumpSdk.resolveQuoteMint(solPair ? P.SOL_MINT : quote); } catch (e) { throw httpErr(400, 'Pump.fun does not accept that token as a pair right now. Pick another.'); }
   const bal = await connection.getBalance(owner);
-  if (stage === 1 && bal < (devBuy + 0.035) * 1e9) throw httpErr(400, `The disposable wallet needs about ${(devBuy + 0.035).toFixed(3)} SOL for this launch and holds ${(bal / 1e9).toFixed(3)}.`);
+  if (stage === 1 && !b.tableTried && bal < (devBuy + 0.035) * 1e9) throw httpErr(400, `The disposable wallet needs about ${(devBuy + 0.035).toFixed(3)} SOL for this launch and holds ${(bal / 1e9).toFixed(3)}.`);
 
-  // A first buy on a token pair needs the pairing token first: swap SOL into it, then create and buy together.
-  if (devBuy > 0 && !solPair && stage === 1) {
-    let sw;
-    try { sw = await swapAny(owner, WSOL, quote.toBase58(), Math.round(devBuy * 1e9), 300); }
-    catch (e) { throw httpErr(400, 'A first buy is not available for this pair right now. Set the first buy to none, or pick another pair.'); }
-    return res.json({ txs: sw.txs, next: { stage: 2, expected: sw.min }, step: 'Swapping SOL into the pairing token for your first buy' });
+  // A first buy on a token pair: make sure the pair has its lookup table, swap SOL into the pairing token,
+  // then create the coin and buy in one transaction.
+  let table = null;
+  if (devBuy > 0 && !solPair) {
+    const qk = quote.toBase58(), wanted = await tableWanted(rq).catch((e) => { console.error('table wanted', e?.message || e); return null; });
+    if (wanted) {
+      db.alts ||= {};
+      table = await usableTable(db.alts[qk], wanted);
+      if (!table && b.table) { table = await usableTable(String(b.table), wanted); if (table) { db.alts[qk] = String(b.table); save(); } }
+      if (!table && stage === 1 && !b.tableTried) {
+        const lt = await P.lookupTableTx(connection, owner, wanted.map((k) => new PublicKey(k)));
+        return res.json({ txs: [lt.tx], next: { table: lt.table.toBase58(), tableTried: true }, step: 'Setting up this pair so launch and first buy fit in one transaction (one time only)' });
+      }
+    }
+    if (stage === 1) {
+      let sw;
+      try { sw = await swapAny(owner, WSOL, quote.toBase58(), Math.round(devBuy * 1e9), 300); }
+      catch (e) { throw httpErr(400, 'A first buy is not available for this pair right now. Set the first buy to none, or pick another pair.'); }
+      return res.json({ txs: sw.txs, next: { stage: 2, expected: sw.min }, step: 'Swapping SOL into the pairing token for your first buy' });
+    }
   }
 
   // metadata: on IPFS when a Pinata key is set, otherwise served by this site
@@ -568,6 +617,22 @@ app.post('/api/launch/build', wrap(async (req, res) => {
     const solAmount = new P.BN(Math.round(devBuy * 1e9));
     const amount = P.getBuyTokenAmountFromSolAmount({ global, feeConfig, mintSupply: null, bondingCurve: null, amount: solAmount, quoteMint: P.SOL_MINT });
     ixs = await P.PUMP_SDK.createV2AndBuyInstructions({ ...base, global, amount, solAmount });
+  } else if (devBuy > 0 && table) {
+    // token pair, with its lookup table: create and buy together, paid with what the swap brought in
+    const have = await tokenBalance(owner, quote, rq.quoteTokenProgram), want = new P.BN(String(b.expected || '0'));
+    const quoteAmount = (want.gtn(0) && want.lt(have) ? want : have).muln(98).divn(100); // the cost cap sits just above this, inside what the wallet holds
+    if (quoteAmount.lten(0)) throw httpErr(400, 'The swap for your first buy has not landed yet. Try again in a moment.');
+    try {
+      const both = await createBuyIxs({ mint, owner, name, symbol, uri, holderReward, rq, quoteAmount });
+      const probe = await P.unsignedV0(connection, owner, both, [table]);
+      if (probe.size > 1232) throw new Error(`still ${probe.size} bytes`);
+      const units = await mustSimulate(owner, both, 'launch', [table]);
+      return res.json({ txs: [(await P.unsignedV0(connection, owner, both, [table], units)).tx], uri, then: null, atomic: true });
+    } catch (e) {
+      if (e?.status === 400) throw e; // not enough funds, or slippage: say so
+      console.error('launch: one-transaction path failed, falling back', e?.message || e);
+    }
+    ixs = [await P.PUMP_SDK.createV2Instruction(base)]; then = { stage: 2, expected: String(b.expected || '') };
   } else {
     ixs = [await P.PUMP_SDK.createV2Instruction(base)];
     if (devBuy > 0) then = { stage: 2, expected: String(b.expected || '') };
@@ -575,6 +640,7 @@ app.post('/api/launch/build', wrap(async (req, res) => {
   const units = await mustSimulate(owner, ixs, 'launch');
   res.json({ txs: [await P.unsigned(connection, owner, ixs, units, 400_000)], uri, then });
 }));
+
 app.get('/meta/:file', (req, res) => {
   const c = db.coins[String(req.params.file).replace(/\.json$/, '')];
   if (!c?.meta) return res.status(404).json({ error: 'not found' });
@@ -647,6 +713,17 @@ app.get('/api/diag/ray', diag(async (q) => {
   const sims = [];
   for (const t of sw.txs) { const r = await connection.simulateTransaction(VersionedTransaction.deserialize(Buffer.from(t, 'base64')), { sigVerify: false, replaceRecentBlockhash: true }); sims.push({ err: r.value.err, logs: (r.value.logs || []).slice(-3) }); }
   return { out: sw.out, min: sw.min, n: sw.txs.length, sims };
+}));
+app.get('/api/diag/atomic', diag(async (q) => {
+  const payer = new PublicKey(q.payer), quote = new PublicKey(q.quote || P.PUMP_MINT), rq = await pumpSdk.resolveQuoteMint(quote);
+  const wanted = await tableWanted(rq), table = await usableTable(q.table || (db.alts || {})[quote.toBase58()], wanted);
+  const out = { wanted: wanted.length, table: !!table, saved: (db.alts || {})[quote.toBase58()] || null };
+  const ixs = await createBuyIxs({ mint: Keypair.generate().publicKey, owner: payer, name: 'Diag', symbol: 'DIAG', uri: 'https://example.com/m.json', holderReward: q.hr !== '0', rq, quoteAmount: new P.BN(String(q.buy || 1000000)) });
+  out.accounts = new Set(ixs.flatMap((ix) => ix.keys.map((k) => k.pubkey.toBase58()))).size;
+  { const fake = new AddressLookupTableAccount({ key: Keypair.generate().publicKey, state: { addresses: wanted.map((k) => new PublicKey(k)), authority: undefined, deactivationSlot: BigInt('18446744073709551615'), lastExtendedSlot: 0, lastExtendedSlotStartIndex: 0 } }); try { out.sizeWithTable = (await P.unsignedV0(connection, payer, ixs, [fake])).size; } catch (e) { out.sizeWithTable = String(e?.message || e).slice(0, 120); } }
+  if (q.mk) { const lt = await P.lookupTableTx(connection, payer, wanted.map((k) => new PublicKey(k))); out.tableTxSize = Buffer.from(lt.tx, 'base64').length; out.tableSim = await connection.simulateTransaction(Transaction.from(Buffer.from(lt.tx, 'base64'))).then((r) => ({ err: r.value.err, logs: (r.value.logs || []).slice(-3) })).catch((e) => String(e?.message || e).slice(0, 200)); }
+  if (table) { out.size = (await P.unsignedV0(connection, payer, ixs, [table])).size; out.sim = await P.simulate(connection, payer, [ComputeBudgetProgram.setComputeUnitLimit({ units: 900_000 }), ...ixs], [table]); }
+  return out;
 }));
 app.get('/api/diag/portal', diag(async (q) => {
   const r = await fetch(PUMPPORTAL, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ publicKey: q.payer, action: q.side || 'buy', mint: q.mint, amount: q.side === 'sell' ? '100%' : Number(q.sol || 0.01), denominatedInSol: q.side === 'sell' ? 'false' : 'true', slippage: 25, priorityFee: 0.0005, pool: q.pool || 'auto' }) });

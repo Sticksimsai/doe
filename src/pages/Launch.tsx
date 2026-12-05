@@ -65,11 +65,16 @@ export default function Launch() {
       const body = { owner: doe!.address, mint: mint.publicKey.toBase58(), ...f, imageId: img!.id, devBuy: dev, quote: quote || undefined, holderReward: rewards };
       type Built = { txs: string[]; next?: Record<string, unknown>; then?: Record<string, unknown> | null; step?: string };
       let b = await api<Built>('/api/launch/build', body), swapSig = '';
-      if (b.next) { // a first buy on a token pair: the Doe swaps SOL into the pairing token, then creates and buys
+      // A first buy on a token pair takes one or two steps before the launch (a one-time setup for the pair, then a swap
+      // into the pairing token). The Doe signs each; what each step returns is carried into the next request.
+      let carry: Record<string, unknown> = {};
+      for (let i = 0; b.next && i < 4; i++) {
         setStep(b.step || 'Preparing the first buy');
-        swapSig = (await signAndSend(b.txs, D.signer(doe!), { kind: 'trade' })).signature;
+        const sent = await signAndSend(b.txs, D.signer(doe!), { kind: 'trade' });
+        if ((b.next as any).expected) swapSig = sent.signature;
+        carry = { ...carry, ...b.next };
         setStep('Preparing the coin');
-        b = await api<Built>('/api/launch/build', { ...body, ...b.next });
+        b = await api<Built>('/api/launch/build', { ...body, ...carry });
       }
       setStep(`Launching from ${doe!.label}, nothing to approve`);
       const r = await signAndSend(b.txs, [D.keySigner(mint), D.signer(doe!)], { kind: 'launch', mint: mint.publicKey.toBase58() });
@@ -142,7 +147,7 @@ export default function Launch() {
           </fieldset>
           <fieldset>
             <legend>4 · First buy (optional)</legend>
-            <p className="small muted" style={{ marginBottom: 12 }}>Buy some of your own coin as it launches, before anyone else can.{pair && pair.symbol !== 'SOL' ? ` Entered in SOL: the Doe swaps it into $${pair.symbol} first, creates the coin, and buys straight after. It is not in the same transaction as the launch, so a fast bot can get in first.` : ''}</p>
+            <p className="small muted" style={{ marginBottom: 12 }}>Buy some of your own coin as it launches, before anyone else can.{pair && pair.symbol !== 'SOL' ? ` Entered in SOL: the Doe swaps it into $${pair.symbol} first, then creates the coin and buys in one transaction, so nobody can get in ahead of you.` : ''}</p>
             <div className="amount"><input inputMode="decimal" placeholder="0" value={f.devBuy} onChange={(e) => setF({ ...f, devBuy: e.target.value.replace(/[^0-9.]/g, '') })} /><span>SOL</span></div>
             <div className="presets">{['0', '0.5', '1', '3'].map((p) => <button key={p} className={(f.devBuy || '0') === p ? 'on' : ''} onClick={() => setF({ ...f, devBuy: p === '0' ? '' : p })}>{p === '0' ? 'None' : p}</button>)}</div>
           </fieldset>
