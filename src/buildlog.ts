@@ -3,6 +3,7 @@
 export type LogEntry = { at: string; kind: 'fix' | 'ship' | 'open'; title: string; body: string };
 
 export const LOG: LogEntry[] = [
+  { at: '2026-12-05 15:50', kind: 'ship', title: 'First coin with a doe address', body: 'Anonymous Inu launched with an address ending in doe. That is the first real one, so the feature is proven.' },
   { at: '2026-12-05 14:20', kind: 'ship', title: 'Community suggestions', body: 'A box on this page where anyone can add an idea and vote others up. The most wanted sit at the top. Plain text, three a day.' },
   { at: '2026-12-05 14:10', kind: 'ship', title: 'This page', body: 'The bugs and fixes were already going out as posts. Now they are on the site too, in one place, including what is not done.' },
   { at: '2026-12-05 12:19', kind: 'fix', title: 'Launch form named the wrong wallet', body: 'With holder rewards off, the form said the creator fee goes to the Doe even when you were launching from your own wallet. It now names the right one and says the fee has to be collected.' },
@@ -34,5 +35,4 @@ export const TODO: { title: string; state: string }[] = [
   { title: 'Private funding', state: 'not started' },
   { title: 'Trading token-paired coins', state: 'built, not tested with real money' },
   { title: 'Selling from the My Does list', state: 'built, not tested with real money' },
-  { title: 'A real launch with an address ending in doe', state: 'waiting for the first one' },
 ];

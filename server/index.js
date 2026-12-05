@@ -41,6 +41,9 @@ let db = { coins: {}, feesCharged: 0 };
 try { db = { ...db, ...JSON.parse(fs.readFileSync(DB_FILE, 'utf8')) }; } catch {}
 let saveTimer = null;
 const save = () => { clearTimeout(saveTimer); saveTimer = setTimeout(() => fs.writeFile(DB_FILE, JSON.stringify(db), () => {}), 300); };
+// Coins taken off the site's own lists. They are ordinary Pump.fun coins and still exist; they just are not shown as launched here.
+const DELISTED = new Set(['BoUiGsPeNicWpa9BQBDBjnypHnTDMzVTtowZgCk7GWUM', ...(process.env.HIDDEN_MINTS || '').split(',').map((x) => x.trim()).filter(Boolean)]);
+for (const m of DELISTED) if (db.coins?.[m]) { db.coins[m].live = false; db.coins[m].delisted = true; }
 
 function httpErr(status, message) { const e = new Error(message); e.status = status; return e; }
 const pk = (s, name = 'address') => { try { return new PublicKey(String(s)); } catch { throw httpErr(400, `Invalid ${name}`); } };
@@ -867,7 +870,7 @@ app.post('/api/send', wrap(async (req, res) => {
   }
   if (conf?.value?.err) throw httpErr(400, 'The transaction failed on-chain. Nothing was taken beyond the network fee.');
   const mint = req.body?.kind === 'launch' && db.coins[req.body?.mint];
-  if (mint && conf) { mint.live = true; mint.launchTx = sig; save(); }
+  if (mint && conf && !mint.delisted) { mint.live = true; mint.launchTx = sig; save(); }
   res.json({ signature: sig, confirmed: !!conf });
 }));
 
