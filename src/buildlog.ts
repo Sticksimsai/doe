@@ -3,6 +3,7 @@
 export type LogEntry = { at: string; kind: 'fix' | 'ship' | 'open'; title: string; body: string };
 
 export const LOG: LogEntry[] = [
+  { at: '2026-12-05 14:20', kind: 'ship', title: 'Community suggestions', body: 'A box on this page where anyone can add an idea and vote others up. The most wanted sit at the top. Plain text, three a day.' },
   { at: '2026-12-05 14:10', kind: 'ship', title: 'This page', body: 'The bugs and fixes were already going out as posts. Now they are on the site too, in one place, including what is not done.' },
   { at: '2026-12-05 12:19', kind: 'fix', title: 'Launch form named the wrong wallet', body: 'With holder rewards off, the form said the creator fee goes to the Doe even when you were launching from your own wallet. It now names the right one and says the fee has to be collected.' },
   { at: '2026-12-05 12:12', kind: 'ship', title: 'Doe picker in the site\'s own style', body: 'Choosing a Doe on the coin and launch pages used the browser\'s dropdown, which opened in the system\'s look. Replaced with one list that matches the rest of the site and flags any Doe that is not backed up.' },

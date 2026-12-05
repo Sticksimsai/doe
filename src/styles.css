@@ -788,3 +788,11 @@ a.tilt { display: block; text-decoration: none; }
 .bl-td span { display: block; font: 500 10.5px var(--mono); letter-spacing: .08em; text-transform: uppercase; color: #e6c15a; margin-top: 3px; }
 @media (max-width: 900px) { .bl-grid { grid-template-columns: 1fr; } .bl-todo { position: static; } .bl-stats { grid-template-columns: 1fr 1fr; } .bl-stats div:nth-child(2) { border-right: 0; } .bl-stats div:nth-child(-n+2) { border-bottom: 1px solid var(--line-2); } }
 @media (max-width: 560px) { .bl-e { grid-template-columns: 1fr; gap: 6px; } .bl-m { display: flex; gap: 12px; } .bl-m time { margin-top: 0; } }
+
+.bl-form { display: flex; gap: 8px; margin-top: 12px; } .bl-form input { flex: 1; min-width: 0; height: 40px; font-size: 14px; } .bl-form .btn { height: 40px; }
+.bl-sg { display: grid; grid-template-columns: 46px 1fr; gap: 12px; align-items: start; padding: 12px 0; border-top: 1px solid var(--line-2); } .bl-form + .bl-sg, .bl-form + p + .bl-sg { margin-top: 14px; }
+.bl-sg button { display: grid; justify-items: center; gap: 1px; padding: 6px 0; background: #080a0a; border: 1px solid var(--line-2); color: var(--ink); font: 500 13px var(--mono); cursor: pointer; transition: border-color .2s, background .2s; }
+.bl-sg button i { font-style: normal; font-size: 9px; color: var(--muted); } .bl-sg button:hover { border-color: var(--hl); }
+.bl-sg button.on { background: var(--hl); border-color: var(--hl); color: #03130a; } .bl-sg button.on i { color: #03130a; }
+.bl-sg b { display: block; font-weight: 500; font-size: 14px; line-height: 1.4; overflow-wrap: anywhere; }
+.bl-sg span { display: inline-block; margin-top: 5px; font: 600 9.5px var(--mono); letter-spacing: .14em; text-transform: uppercase; padding: 2px 6px; border: 1px solid currentColor; color: #e6c15a; } .bl-sg span.shipped { color: var(--hl); }

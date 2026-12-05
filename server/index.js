@@ -207,6 +207,41 @@ app.post('/api/vanity/take', wrap(async (req, res) => {
   res.set('cache-control', 'no-store').json({ seed: v.seed, address: v.address, left: db.vanity.length });
 }));
 
+// ---- Community suggestions ------------------------------------------------------------------------------------------
+// Shown on the build log. Anyone can post a short one and vote. Plain text only, no links, a few a day per visitor.
+// ADMIN_KEY (if set) lets the owner remove one or mark it planned or shipped.
+db.suggestions = db.suggestions || [];
+const sugSeen = new Map();
+const sugClean = (t) => String(t || '').replace(/[\u0000-\u001f<>]/g, ' ').replace(/\s+/g, ' ').trim();
+const sugOut = (ip) => [...db.suggestions].filter((x) => !x.hidden).sort((a, b) => b.votes.length - a.votes.length || b.at - a.at).slice(0, 40)
+  .map((x) => ({ id: x.id, text: x.text, at: x.at, votes: x.votes.length, state: x.state || 'open', mine: x.votes.includes(ip) }));
+app.get('/api/suggestions', (req, res) => res.json({ list: sugOut(req.ip || 'x'), total: db.suggestions.filter((x) => !x.hidden).length }));
+app.post('/api/suggestions', wrap(async (req, res) => {
+  const ip = req.ip || 'x', text = sugClean(req.body?.text), now = Date.now();
+  if (text.length < 8 || text.length > 140) return res.status(400).json({ error: 'Between 8 and 140 characters.' });
+  if (/(https?:|www\.|\.[a-z]{2,6}\b\/|t\.me|discord\.gg|[1-9A-HJ-NP-Za-km-z]{32,})/i.test(text)) return res.status(400).json({ error: 'No links or addresses, just the idea.' });
+  const mine = (sugSeen.get(ip) || []).filter((t) => now - t < 86_400_000);
+  if (mine.length >= 3) return res.status(429).json({ error: 'Three a day is the limit. Come back tomorrow.' });
+  if (db.suggestions.some((x) => !x.hidden && x.text.toLowerCase() === text.toLowerCase())) return res.status(400).json({ error: 'That one is already on the list. Vote for it.' });
+  if (db.suggestions.length >= 500) db.suggestions = db.suggestions.sort((a, b) => b.votes.length - a.votes.length || b.at - a.at).slice(0, 400);
+  db.suggestions.push({ id: crypto.randomBytes(5).toString('hex'), text, at: now, votes: [ip] });
+  mine.push(now); sugSeen.set(ip, mine); save();
+  res.json({ list: sugOut(ip), total: db.suggestions.filter((x) => !x.hidden).length });
+}));
+app.post('/api/suggestions/:id/vote', wrap(async (req, res) => {
+  const ip = req.ip || 'x', x = db.suggestions.find((s) => s.id === req.params.id && !s.hidden);
+  if (!x) return res.status(404).json({ error: 'Not found' });
+  const i = x.votes.indexOf(ip); if (i >= 0) x.votes.splice(i, 1); else x.votes.push(ip);
+  save(); res.json({ list: sugOut(ip), total: db.suggestions.filter((s) => !s.hidden).length });
+}));
+app.post('/api/suggestions/:id/admin', wrap(async (req, res) => {
+  if (!process.env.ADMIN_KEY || req.get('x-admin-key') !== process.env.ADMIN_KEY) return res.status(403).json({ error: 'Not allowed' });
+  const x = db.suggestions.find((s) => s.id === req.params.id); if (!x) return res.status(404).json({ error: 'Not found' });
+  if (req.body?.hide !== undefined) x.hidden = !!req.body.hide;
+  if (['open', 'planned', 'shipped'].includes(req.body?.state)) x.state = req.body.state;
+  save(); res.json({ ok: true });
+}));
+
 app.get('/api/config', wrap(async (_q, res) => res.json({
   feeBps: FEE_WALLET ? FEE_BPS : 0, feeWallet: FEE_WALLET?.toBase58() || null, pinata: !!PINATA_JWT, solUsd: await solUsd(), launches: Object.values(db.coins).filter((c) => c.live).length,
 })));
