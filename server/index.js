@@ -95,6 +95,8 @@ const tokenMeta = (mint) => metaCache(mint, async () => {
 });
 
 // What a coin can be paired with: SOL, USDC and the tokens Pump.fun lists, with names and prices from the RPC's asset index.
+// The token a new coin is paired with unless the creator picks another: the site's own main token.
+const DEFAULT_QUOTE = (process.env.DEFAULT_QUOTE || 'iiCzmr7iMXEFk3XquMfNbieoasJhSyByMWexBo9Hdoe').trim();
 const quotesCache = cached(15 * 60_000);
 const quoteList = () => quotesCache('all', async () => {
   const list = await pumpSdk.fetchSupportedQuoteMints();
@@ -104,12 +106,18 @@ const quoteList = () => quotesCache('all', async () => {
     for (const a of r?.result || []) if (a?.id) info[a.id] = a;
   } catch (e) { console.error('quotes meta', e?.message || e); }
   const rank = (m) => (m === P.PUMP_MINT.toBase58() ? 0 : m === WSOL ? 1 : m === P.USDC_MINT.toBase58() ? 2 : 3);
-  return list.map((q) => {
+  const out = list.map((q) => {
     const m = q.mint.toBase58(), a = info[m], ti = a?.token_info || {};
     const sym = m === WSOL ? 'SOL' : (ti.symbol || a?.content?.metadata?.symbol || '').slice(0, 14);
     return { mint: m, symbol: sym || m.slice(0, 4), name: m === WSOL ? 'Solana' : (a?.content?.metadata?.name || sym || m.slice(0, 8)).slice(0, 40),
       image: m === WSOL ? '' : (a?.content?.links?.image || ''), decimals: m === WSOL ? 9 : (ti.decimals ?? null), priceUsd: Number(ti.price_info?.price_per_token) || 0, known: !!sym };
   }).filter((q) => q.known || rank(q.mint) < 3).sort((x, y) => rank(x.mint) - rank(y.mint) || x.symbol.localeCompare(y.symbol));
+  // the default pair is a Pump.fun coin, not one of the listed tokens, so it is added by hand at the top
+  if (DEFAULT_QUOTE && !out.some((q) => q.mint === DEFAULT_QUOTE)) {
+    const i = await coinInfo(DEFAULT_QUOTE).catch(() => null);
+    if (i) out.unshift({ mint: DEFAULT_QUOTE, symbol: i.symbol || 'DOE', name: i.name || 'John Doe', image: i.image || '', decimals: 6, priceUsd: i.priceUsd || 0, known: true });
+  } else if (DEFAULT_QUOTE) out.sort((x, y) => (y.mint === DEFAULT_QUOTE) - (x.mint === DEFAULT_QUOTE));
+  return out;
 });
 const quoteInfo = async (mint) => {
   if (mint === WSOL) return { mint, symbol: 'SOL', name: 'Solana', decimals: 9, priceUsd: await solUsd() };
@@ -248,7 +256,7 @@ app.post('/api/suggestions/:id/admin', wrap(async (req, res) => {
 app.get('/api/config', wrap(async (_q, res) => res.json({
   feeBps: FEE_WALLET ? FEE_BPS : 0, feeWallet: FEE_WALLET?.toBase58() || null, pinata: !!PINATA_JWT, solUsd: await solUsd(), launches: Object.values(db.coins).filter((c) => c.live).length,
 })));
-app.get('/api/quotes', wrap(async (_q, res) => res.json({ default: P.PUMP_MINT.toBase58(), quotes: await quoteList() })));
+app.get('/api/quotes', wrap(async (_q, res) => res.json({ default: DEFAULT_QUOTE || P.PUMP_MINT.toBase58(), quotes: await quoteList() })));
 app.get('/api/coin/:mint', wrap(async (req, res) => {
   const mint = pk(req.params.mint, 'coin address').toBase58();
   const c = await coinInfo(mint);
@@ -509,8 +517,33 @@ async function raySwap(owner, inputMint, outputMint, amount, slippageBps) {
   return { txs, out: String(q.data.outputAmount), min: String(q.data.otherAmountThreshold || q.data.outputAmount) };
 }
 // Jupiter first (it needs a key from a server), Raydium otherwise.
+// SOL to or from a pairing token that is itself a Pump.fun coin (the site's main token is one). Aggregators do not
+// route a coin that is still on its curve, so this leg is an ordinary Pump.fun buy or sell.
+async function pumpLeg(owner, inputMint, outputMint, amount, slippageBps) {
+  const buying = inputMint === WSOL, coin = new PublicKey(buying ? outputMint : inputMint), program = await tokenProgramOf(coin);
+  const slippage = Math.max(5, Math.round(slippageBps / 100));
+  if (!buying) {
+    const dec = (await connection.getTokenSupply(coin)).value.decimals;
+    return { txs: [await pumpportal({ publicKey: owner.toBase58(), action: 'sell', mint: coin.toBase58(), amount: Number(amount) / 10 ** dec, denominatedInSol: 'false', slippage, priorityFee: 0.0005, pool: 'auto' })], out: '0', min: '0' };
+  }
+  let est = null;
+  try { // what the buy should return, so the next step spends that and not whatever else the wallet holds
+    const st = await pumpSdk.fetchBuyState(coin, owner, program);
+    if (!st.bondingCurve.complete) {
+      const [global, feeConfig] = await Promise.all([pumpSdk.fetchGlobal(), pumpSdk.fetchFeeConfig()]);
+      est = P.getBuyV3TokenAmountFromQuoteAmount({ global, feeConfig, mintSupply: st.bondingCurve.tokenTotalSupply, bondingCurve: st.bondingCurve, amount: new P.BN(String(amount)), curveBaseTokenBalance: st.curveBaseTokenBalance, quoteTransferFee: st.quoteTransferFee });
+    }
+  } catch { /* estimated from the price below */ }
+  if (!est) { const c = await curveOf(coin.toBase58()).catch(() => null), px = c?.priceUsd || Number((await dexToken(coin.toBase58()))?.priceUsd) || 0;
+    est = new P.BN(px ? String(Math.floor((Number(amount) / 1e9) * (await solUsd()) / px * 1e6 * 0.98)) : '0'); }
+  const min = est.muln(10_000 - Math.min(slippageBps, 5000)).divn(10_000);
+  const tx = await pumpportal({ publicKey: owner.toBase58(), action: 'buy', mint: coin.toBase58(), amount: Number(amount) / 1e9, denominatedInSol: 'true', slippage, priorityFee: 0.0005, pool: 'auto' });
+  return { txs: [tx], out: est.toString(), min: min.toString() };
+}
+const isPumpCoin = async (mint) => !!(await curveOf(mint).catch(() => null));
 async function swapAny(owner, inputMint, outputMint, amount, slippageBps) {
-  const errs = [];
+  const errs = [], other = inputMint === WSOL ? outputMint : outputMint === WSOL ? inputMint : null;
+  if (other && await isPumpCoin(other)) { try { return await pumpLeg(owner, inputMint, outputMint, amount, slippageBps); } catch (e) { errs.push('pump: ' + (e?.message || e)); } }
   if (JUP_API_KEY) { try { const j = await jupSwap(owner, inputMint, outputMint, amount, slippageBps); return { txs: [j.tx], out: j.out, min: j.min }; } catch (e) { errs.push('jupiter: ' + (e?.message || e)); } }
   try { return await raySwap(owner, inputMint, outputMint, amount, slippageBps); } catch (e) { errs.push('raydium: ' + (e?.message || e)); }
   if (!JUP_API_KEY) { try { const j = await jupSwap(owner, inputMint, outputMint, amount, slippageBps); return { txs: [j.tx], out: j.out, min: j.min }; } catch (e) { errs.push('jupiter: ' + (e?.message || e)); } }
@@ -745,7 +778,7 @@ app.post('/api/launch/build', wrap(async (req, res) => {
   const website = `${baseUrl(req)}/coin/${mint.toBase58()}`; // always the coin's page here
   const devBuy = Math.max(0, Number(b.devBuy) || 0);
   if (devBuy > 85) throw httpErr(400, 'The first buy is too large');
-  const quote = b.quote ? pk(b.quote, 'pairing token') : P.PUMP_MINT, solPair = P.isSol(quote), holderReward = b.holderReward !== false;
+  const quote = b.quote ? pk(b.quote, 'pairing token') : new PublicKey(DEFAULT_QUOTE || P.PUMP_MINT), solPair = P.isSol(quote), holderReward = b.holderReward !== false;
   const stage = Number(b.stage) || 1;
   let rq;
   try { rq = await pumpSdk.resolveQuoteMint(solPair ? P.SOL_MINT : quote); } catch (e) { throw httpErr(400, 'Pump.fun does not accept that token as a pair right now. Pick another.'); }
@@ -1092,6 +1125,7 @@ app.get('/api/diag/atomic', diag(async (q) => {
 }));
 app.get('/api/diag/flywheel', diag(async (q) => { const mint = String(q.mint || FW.mint); return { config: { ...FW }, wallet: fwKey?.publicKey.toBase58() || null, holders: await fwHolders(mint).then((h) => ({ ...h, list: h.list.slice(0, 8), count: h.list.length })), picks: await fwPicks(mint), plan: await flywheelRound({ mint, dry: true }) }; }));
 app.get('/api/diag/global', diag(async () => { const g = await pumpSdk.fetchGlobal(); const n = (v) => v?.toString?.() ?? v; return { creatorFeeConfigurable: g.creatorFeeConfigurable, maxConfigurableCreatorFeeBps: n(g.maxConfigurableCreatorFeeBps), creatorFeeBasisPoints: n(g.creatorFeeBasisPoints), feeBasisPoints: n(g.feeBasisPoints), isHolderRewardEnabled: g.isHolderRewardEnabled, asked: CREATOR_FEE_BPS }; }));
+app.get('/api/diag/leg', diag(async (q) => { const owner = new PublicKey(q.payer), coin = String(q.coin || DEFAULT_QUOTE); const buy = await swapAny(owner, WSOL, coin, String(q.amount || 50000000), 1500); const tx = VersionedTransaction.deserialize(Buffer.from(buy.txs[0], 'base64')); const sim = await connection.simulateTransaction(tx, { sigVerify: false, replaceRecentBlockhash: true }); return { out: buy.out, min: buy.min, err: sim.value.err, logs: (sim.value.logs || []).slice(-4), quotes: (await quoteList()).slice(0, 3).map((x) => ({ mint: x.mint, symbol: x.symbol, name: x.name })) }; }));
 app.get('/api/diag/portal', diag(async (q) => {
   const r = await fetch(PUMPPORTAL, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ publicKey: q.payer, action: q.side || 'buy', mint: q.mint, amount: q.side === 'sell' ? '100%' : Number(q.sol || 0.01), denominatedInSol: q.side === 'sell' ? 'false' : 'true', slippage: 25, priorityFee: 0.0005, pool: q.pool || 'auto' }) });
   if (r.status !== 200) return { status: r.status, body: (await r.text()).slice(0, 200) };
