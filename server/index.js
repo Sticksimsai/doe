@@ -8,6 +8,7 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import WebSocket from 'ws';
 import * as P from './pump.js';
+import * as K from './curve.js';
 import { Connection, PublicKey, Keypair, Transaction, SystemProgram, VersionedTransaction, ComputeBudgetProgram, AddressLookupTableAccount } from '@solana/web3.js';
 import {
   TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID, getAssociatedTokenAddressSync,
@@ -134,7 +135,23 @@ const curveOf = (mint) => curveCache(mint, async () => {
     complete: c.complete, progress: c.complete ? 1 : Math.min(1, Math.max(0, 1 - realTok / 793_100_000)) };
 }).catch((e) => { console.error('curve', mint, e?.message || e); return null; });
 
+// A coin on Doe's own curve: everything is read off the curve contract.
+async function curveCoinInfo(mint, own) {
+  const [c, sol] = await Promise.all([K.readCurve(connection, own.curve.addr), solUsd()]);
+  const priceSol = c?.priceSol || 0, priceUsd = priceSol * sol, trades = curveTrades.get(mint)?.list || [];
+  const dayAgo = Date.now() - 86_400_000, day = trades.filter((t) => t.t >= dayAgo);
+  const first = day[0], change24h = first ? ((priceSol - first.sol / first.tokens) / (first.sol / first.tokens)) * 100 : null;
+  return {
+    mint, name: own.name, symbol: own.symbol, image: own.image || '', description: own.description || '',
+    priceSol, priceUsd, marketCap: priceUsd * K.SUPPLY, liquidityUsd: (c?.realSol || 0) * sol * 2,
+    volume24h: day.reduce((n, t) => n + t.sol, 0) * sol, change24h,
+    pair: null, dex: 'doe', onCurve: !!c && !c.complete, graduated: !!c?.complete, progress: c?.progress ?? null,
+    quote: WSOL, quoteSymbol: 'SOL', holderRewards: false, isPump: false, viaDoe: true, engine: 'curve',
+    curve: own.curve.contract, createdAt: own.createdAt || null, solUsd: sol,
+  };
+}
 const coinInfo = (mint) => dexCache(mint, async () => {
+  if (db.coins[mint]?.curve) return curveCoinInfo(mint, db.coins[mint]);
   const [dex, curve, meta, sol] = await Promise.all([
     getJson(`https://api.dexscreener.com/latest/dex/tokens/${mint}`).catch(() => null), curveOf(mint), tokenMeta(mint), solUsd(),
   ]);
@@ -157,6 +174,7 @@ const coinInfo = (mint) => dexCache(mint, async () => {
 
 app.get('/api/config', wrap(async (_q, res) => res.json({
   feeBps: FEE_WALLET ? FEE_BPS : 0, feeWallet: FEE_WALLET?.toBase58() || null, pinata: !!PINATA_JWT, solUsd: await solUsd(), launches: Object.values(db.coins).filter((c) => c.live).length,
+  engine: K.ENABLED ? 'curve' : 'pump',
 })));
 app.get('/api/quotes', wrap(async (_q, res) => res.json({ default: P.PUMP_MINT.toBase58(), quotes: await quoteList() })));
 app.get('/api/coin/:mint', wrap(async (req, res) => {
@@ -178,9 +196,10 @@ async function geckoBars(pool, tf) {
     .filter((b) => b.c > 0 && b.o > 0).sort((a, b) => a.t - b.t);
 }
 async function readCurveTrades(mint) {
-  const [pda] = PublicKey.findProgramAddressSync([Buffer.from('bonding-curve'), new PublicKey(mint).toBuffer()], PUMP_PROGRAM);
+  const ours = db.coins[mint]?.curve; // a coin on Doe's own curve: its trades move SOL through the curve contract
+  const pda = ours ? new PublicKey(ours.contract) : PublicKey.findProgramAddressSync([Buffer.from('bonding-curve'), new PublicKey(mint).toBuffer()], PUMP_PROGRAM)[0];
   const curve = pda.toBase58(), have = curveTrades.get(mint) || { list: [], newest: null };
-  const cv = await curveOf(mint), tokQuote = cv && cv.quote !== WSOL ? cv.quote : null; // paired with a token: read that token's movement, not SOL's
+  const cv = ours ? null : await curveOf(mint), tokQuote = cv && cv.quote !== WSOL ? cv.quote : null; // paired with a token: read that token's movement, not SOL's
   const sigs = (await connection.getSignaturesForAddress(pda, { limit: have.newest ? 60 : 120, ...(have.newest ? { until: have.newest } : {}) })).filter((x) => !x.err);
   const out = [];
   for (let i = 0; i < sigs.length; i += 4) {
@@ -222,7 +241,9 @@ app.get('/api/chart/:mint', wrap(async (req, res) => {
     const supply = c?.priceUsd ? Math.round(c.marketCap / c.priceUsd) || 1e9 : 1e9;
     let bars = [], source = '';
     if (c?.pair) { try { bars = await geckoBars(c.pair, tf); source = 'index'; } catch {} }
-    if (bars.length < 2 && c?.isPump && !c.graduated) {
+    if (bars.length < 2 && c?.engine === 'curve') {
+      try { bars = barsFromTrades(await readCurveTrades(mint), TF[tf][0], c.solUsd || await solUsd()); source = 'chain'; } catch (e) { console.error('chart', mint, e?.message || e); }
+    } else if (bars.length < 2 && c?.isPump && !c.graduated) {
       try { const cv = await curveOf(mint); const own = barsFromTrades(await readCurveTrades(mint), TF[tf][0], cv && cv.quote !== WSOL ? cv.quoteUsd : (c.solUsd || await solUsd())); if (own.length >= bars.length) { bars = own; source = 'chain'; } } catch (e) { console.error('chart', mint, e?.message || e); }
     }
     if (!bars.length && lastGood.has(key)) return lastGood.get(key);
@@ -251,11 +272,18 @@ function listen() {
   ws.on('close', again); ws.on('error', () => {});
 }
 let pending = 0;
-if (process.env.NO_FEED !== '1') listen();
+const curveStateCache = cached(8_000);
+if (process.env.NO_FEED !== '1' && !K.ENABLED) listen();
 app.get('/api/feed', wrap(async (_q, res) => {
   const sol = await solUsd();
   const own = Object.values(db.coins).filter((c) => c.live).sort((a, b) => b.createdAt - a.createdAt).slice(0, 30);
-  res.json({ solUsd: sol, launched: own, fresh: feed.slice(0, 40) });
+  if (!K.ENABLED) return res.json({ solUsd: sol, launched: own, fresh: feed.slice(0, 40) });
+  // On Doe's own curve, the new coins are the ones launched here, priced off their curves.
+  const fresh = await Promise.all(own.filter((c) => c.curve).slice(0, 30).map(async (c) => {
+    const cv = await curveStateCache(c.mint, () => K.readCurve(connection, c.curve.addr)).catch(() => null);
+    return { mint: c.mint, name: c.name, symbol: c.symbol, image: c.image, marketCapSol: cv?.priceSol ? cv.priceSol * K.SUPPLY : 0, creator: c.creator, createdAt: c.createdAt };
+  }));
+  res.json({ solUsd: sol, launched: own, fresh });
 }));
 
 // ── Wallet balances (public data) ───────────────────────────────────────
@@ -427,6 +455,24 @@ app.post('/api/trade/build', wrap(async (req, res) => {
     if (!pct) throw httpErr(400, 'Choose how much to sell');
     amount = `${pct}%`; denominatedInSol = 'false';
   }
+  const ours = db.coins[mint.toBase58()]?.curve;
+  if (ours) { // Doe's own curve: one transaction, the fee paid inside the contract
+    const c = await K.readCurve(connection, ours.addr);
+    if (!c?.vS) throw httpErr(400, 'This coin\'s curve is not open.');
+    if (c.complete) throw httpErr(400, 'This curve is complete. Trading it here is closed until it moves to a pool.');
+    if (side === 'buy') {
+      const lamports = BigInt(Math.floor(amount * 1e9)), q = K.quoteBuy(c, lamports);
+      if (q.out <= 0n) throw httpErr(400, 'That is too small to buy anything.');
+      if (q.over) throw httpErr(400, `The curve has ${(c.cap - c.sold).toLocaleString()} tokens left. Buy less.`);
+      const minOut = q.out * BigInt(100 - slippage) / 100n;
+      return res.json({ txs: [await K.buyTx(connection, { owner, coin: ours, lamports, minOut })], expected: q.out.toString() });
+    }
+    const pct = BigInt(Math.min(100, Math.max(1, Math.round(Number(req.body?.percent) || 0))));
+    const tokens = (await K.held(connection, owner, mint.toBase58())) * pct / 100n / 10n ** BigInt(K.DECIMALS);
+    if (tokens <= 0n) throw httpErr(400, 'This disposable wallet does not hold any of this coin.');
+    const q = K.quoteSell(c, tokens), minPay = q.pay * BigInt(100 - slippage) / 100n;
+    return res.json({ txs: [await K.sellTx(connection, { owner, coin: ours, tokens, minPay })], expected: q.pay.toString() });
+  }
   const curve = await curveOf(mint.toBase58());
   const stage = Number(req.body?.stage) || 1;
   if ((curve && !curve.complete && curve.quote !== WSOL) || stage === 2) {
@@ -449,6 +495,7 @@ app.post('/api/fee/build', wrap(async (req, res) => {
   }
   if (!tx?.meta || tx.meta.err) return res.json({ txs: [] });
   const keys = tx.transaction.message.accountKeys.map((a) => (a.pubkey || a).toBase58());
+  if (K.ranHere(keys)) return res.json({ txs: [] }); // Doe's curve took its fee inside the trade
   const i = keys.indexOf(owner.toBase58());
   if (i !== 0) return res.json({ txs: [] });
   const moved = Math.abs(tx.meta.postBalances[0] - tx.meta.preBalances[0] + tx.meta.fee); // SOL spent or received, network fee aside
@@ -550,6 +597,7 @@ const link = (v, hosts) => {
   try { const url = new URL(u); if (hosts && !hosts.includes(url.hostname.replace(/^(www|mobile)\./, ''))) return null; return url.toString().replace(/\/$/, ''); } catch { return null; }
 };
 app.post('/api/launch/build', wrap(async (req, res) => {
+  if (K.ENABLED) return curveLaunch(req, res);
   const b = req.body || {};
   const owner = pk(b.owner, 'wallet'), mint = pk(b.mint, 'coin address');
   const name = String(b.name || '').trim().slice(0, 32), symbol = String(b.symbol || '').trim().toUpperCase().slice(0, 10);
@@ -641,6 +689,58 @@ app.post('/api/launch/build', wrap(async (req, res) => {
   const units = await mustSimulate(owner, ixs, 'launch');
   res.json({ txs: [await P.unsigned(connection, owner, ixs, units, 400_000)], uri, then });
 }));
+
+// ── Launch on Doe's own curve ─────────────────────────────────────────────
+// Step 1 writes the launch into the Doe's upload buffer; step 2 runs it: the curve contract is made, it creates
+// its Token-2022 mint (name, ticker and metadata link on the mint itself) and, with a first buy, buys at once.
+async function curveLaunch(req, res) {
+  const b = req.body || {};
+  const owner = pk(b.owner, 'wallet');
+  if (!FEE_WALLET) throw httpErr(503, 'Set FEE_WALLET before launching on the curve.');
+  const stage = Number(b.stage) || 1;
+  if (stage === 2) {
+    const c = db.coins[String(b.mint || '')];
+    if (!c?.curve || c.creator !== owner.toBase58()) throw httpErr(400, 'Start the launch again.');
+    const tx = await K.launchRun(connection, { owner, coin: c.curve, feeWallet: FEE_WALLET });
+    return res.json({ txs: [tx], mint: c.mint });
+  }
+  const name = String(b.name || '').trim().slice(0, 32), symbol = String(b.symbol || '').trim().toUpperCase().slice(0, 10);
+  const description = String(b.description || '').trim().slice(0, 500);
+  if (!name || !symbol) throw httpErr(400, 'Give the coin a name and a ticker');
+  const id = String(b.imageId || ''); const file = path.join(DATA_DIR, 'media', path.basename(id));
+  if (!id || !fs.existsSync(file)) throw httpErr(400, 'Add an image for the coin');
+  const twitter = link(b.twitter, ['x.com', 'twitter.com']), telegram = link(b.telegram, ['t.me', 'telegram.me']);
+  if (twitter === null) throw httpErr(400, 'The X link must be an x.com link');
+  if (telegram === null) throw httpErr(400, 'The Telegram link must be a t.me link');
+  const devBuy = Math.max(0, Number(b.devBuy) || 0);
+  if (devBuy > 85) throw httpErr(400, 'The first buy is too large');
+  const devLamports = BigInt(Math.floor(devBuy * 1e9));
+  const need = devBuy + 0.02;
+  const bal = await connection.getBalance(owner);
+  if (bal < need * 1e9) throw httpErr(400, `The disposable wallet needs about ${need.toFixed(3)} SOL for this launch and holds ${(bal / 1e9).toFixed(3)}.`);
+  const coin = K.newCoin(owner), mint = coin.mint;
+  const website = `${baseUrl(req)}/coin/${mint}`;
+  const meta = { name, symbol, description, showName: true, createdOn: baseUrl(req), ...(twitter ? { twitter } : {}), ...(telegram ? { telegram } : {}), website };
+  let image, uri;
+  if (PINATA_JWT) {
+    const mime = Object.keys(EXT).find((k) => EXT[k] === id.split('.').pop()) || 'image/png';
+    image = await pin(new Blob([fs.readFileSync(file)], { type: mime }), id);
+    uri = await pin(new Blob([JSON.stringify({ ...meta, image })], { type: 'application/json' }), 'metadata.json');
+  } else {
+    image = `${baseUrl(req)}/media/${path.basename(id)}`;
+    uri = `${baseUrl(req)}/meta/${mint}.json`;
+  }
+  if (Buffer.byteLength(uri) > 200) throw httpErr(500, 'The metadata link is too long');
+  // A first buy's least: the curve's own quote, less 5% (nobody can trade in between: it is one transaction).
+  const fresh = { vS: 30_000_000n, vT: 1_073_000_000n, k: 32_190_000_000_000_000n, sold: 0n, cap: 793_100_000n, bps: BigInt(FEE_BPS) };
+  const q = devLamports > 0n ? K.quoteBuy(fresh, devLamports) : { out: 0n };
+  const minOut = q.out * 95n / 100n;
+  db.coins[mint] = { mint, name, symbol, description, image, twitter, telegram, website, creator: owner.toBase58(), createdAt: Date.now(), live: false,
+    quote: WSOL, holderRewards: false, meta: { ...meta, image }, curve: coin };
+  save();
+  const txs = await K.launchWrite(connection, { owner, coin, feeWallet: FEE_WALLET, bps: FEE_BPS, name, symbol, uri, devLamports, minOut });
+  res.json({ txs, mint, next: { stage: 2, mint }, step: 'Writing the launch to the disposable wallet\'s upload buffer' });
+}
 
 app.get('/meta/:file', (req, res) => {
   const c = db.coins[String(req.params.file).replace(/\.json$/, '')];

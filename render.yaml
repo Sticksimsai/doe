@@ -25,3 +25,7 @@ services:
         sync: false
       - key: PUBLIC_URL
         sync: false
+      - key: KINDELIA_PROGRAM_ID
+        sync: false
+      - key: CURVE_ENTRY
+        sync: false

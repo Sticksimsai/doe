@@ -9,6 +9,7 @@ import { Cipher, DoeSetup, Enc, Relay, Thumb, ensureFunded, useActiveDoe, useToa
 import { useConfig } from '../main';
 
 const LAUNCH_COST = 0.035; // SOL set aside for Pump.fun's creation cost, accounts and network fees
+const CURVE_COST = 0.02;   // on Doe's curve: the contract, the mint and the token account, and network fees
 
 type Quote = { mint: string; symbol: string; name: string; image: string };
 
@@ -36,8 +37,9 @@ export default function Launch() {
   const [setup, setSetup] = useState(false);
   const file = useRef<HTMLInputElement>(null);
   const set = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => setF({ ...f, [k]: e.target.value });
+  const curve = cfg?.engine === 'curve';
   const dev = Math.max(0, Number(f.devBuy) || 0);
-  const need = dev + LAUNCH_COST;
+  const need = dev + (curve ? CURVE_COST : LAUNCH_COST);
   const missing = [!f.name.trim() && 'a name', !f.symbol.trim() && 'a ticker', !img && 'an image'].filter(Boolean) as string[];
   const ready = !!doe && doe.backedUp;
 
@@ -60,6 +62,23 @@ export default function Launch() {
     try {
       setStep('Checking the disposable wallet');
       await ensureFunded(doe!, need, { publicKey: publicKey?.toBase58() || null, sign: signTransaction, connect: () => setVisible(true) }, setStep);
+      if (curve) {
+        // Doe's curve: the launch is written into the Doe's upload buffer, then run. The coin's address comes from its
+        // curve contract, so there is no key to make here. Doe's fee is paid inside the curve.
+        setStep('Preparing the coin');
+        const body = { owner: doe!.address, ...f, imageId: img!.id, devBuy: dev };
+        type CurveBuilt = { txs: string[]; mint: string; next?: Record<string, unknown>; step?: string };
+        let b = await api<CurveBuilt>('/api/launch/build', body);
+        for (let i = 0; b.next && i < 3; i++) {
+          setStep(`${b.step || 'Preparing the coin'}, nothing to approve`);
+          await signAndSend(b.txs, D.signer(doe!), { kind: 'write' });
+          b = await api<CurveBuilt>('/api/launch/build', { ...body, ...b.next });
+        }
+        setStep(`Launching from ${doe!.label}, nothing to approve`);
+        await signAndSend(b.txs, D.signer(doe!), { kind: 'launch', mint: b.mint });
+        nav(`/coin/${b.mint}`);
+        return;
+      }
       const mint = Keypair.generate(); // the new coin's address, made here and used once
       setStep('Preparing the coin');
       const body = { owner: doe!.address, mint: mint.publicKey.toBase58(), ...f, imageId: img!.id, devBuy: dev, quote: quote || undefined, holderReward: rewards };
@@ -93,7 +112,7 @@ export default function Launch() {
   return (
     <div className="wrap page">
       <div className="page-head">
-        <div><span className="label">New file</span><h1><Cipher text="Launch a coin" once /></h1><p>A real Pump.fun coin, created by a disposable wallet. The creator on record is the Doe, not you.</p></div>
+        <div><span className="label">New file</span><h1><Cipher text="Launch a coin" once /></h1><p>{curve ? 'A real Solana token on Doe\'s own bonding curve, created by a disposable wallet. The creator on record is the Doe, not you.' : 'A real Pump.fun coin, created by a disposable wallet. The creator on record is the Doe, not you.'}</p></div>
       </div>
       <div className="launch-grid">
         <div className="form">
@@ -113,7 +132,7 @@ export default function Launch() {
               </div>
             </div>
           </fieldset>
-          <fieldset>
+          {!curve && <fieldset>
             <legend>2 · Pairing and rewards</legend>
             <button type="button" className={`switch ${rewards ? 'on' : ''}`} onClick={() => setRewards(!rewards)} aria-pressed={rewards}>
               <i /><span><b>Holder rewards</b><small>{rewards ? 'On. The fee that would go to the creator is paid out to holders by Pump.fun. This cannot be changed after launch.' : 'Off. The creator fee is paid to the Doe that launches the coin.'}</small></span>
@@ -134,9 +153,9 @@ export default function Launch() {
               </div>
             )}
             <p className="small muted" style={{ marginTop: 10 }}>The coin trades against this token on Pump.fun{rewards ? ', and holder rewards are paid in it' : ''}. Buyers on Doe still pay in SOL.</p>
-          </fieldset>
+          </fieldset>}
           <fieldset>
-            <legend>3 · Links</legend>
+            <legend>{curve ? '2' : '3'} · Links</legend>
             <div className="form">
               <div className="pair" style={{ gridTemplateColumns: '1fr 1fr' }}>
                 <label className="field"><span>X (optional)</span><input value={f.twitter} onChange={set('twitter')} placeholder="x.com/yourcoin, or a tweet link" /></label>
@@ -146,8 +165,8 @@ export default function Launch() {
             </div>
           </fieldset>
           <fieldset>
-            <legend>4 · First buy (optional)</legend>
-            <p className="small muted" style={{ marginBottom: 12 }}>Buy some of your own coin as it launches, before anyone else can.{pair && pair.symbol !== 'SOL' ? ` Entered in SOL: the Doe swaps it into $${pair.symbol} first, then creates the coin and buys in one transaction, so nobody can get in ahead of you.` : ''}</p>
+            <legend>{curve ? '3' : '4'} · First buy (optional)</legend>
+            <p className="small muted" style={{ marginBottom: 12 }}>Buy some of your own coin as it launches, before anyone else can.{curve ? ' The curve is made, its token created and your buy made in one transaction, so nobody can get in ahead of you.' : ''}{!curve && pair && pair.symbol !== 'SOL' ? ` Entered in SOL: the Doe swaps it into $${pair.symbol} first, then creates the coin and buys in one transaction, so nobody can get in ahead of you.` : ''}</p>
             <div className="amount"><input inputMode="decimal" placeholder="0" value={f.devBuy} onChange={(e) => setF({ ...f, devBuy: e.target.value.replace(/[^0-9.]/g, '') })} /><span>SOL</span></div>
             <div className="presets">{['0', '0.5', '1', '3'].map((p) => <button key={p} className={(f.devBuy || '0') === p ? 'on' : ''} onClick={() => setF({ ...f, devBuy: p === '0' ? '' : p })}>{p === '0' ? 'None' : p}</button>)}</div>
           </fieldset>
@@ -162,9 +181,10 @@ export default function Launch() {
           <div className="kv">
             <div><span>Creator on record</span><b>{doe ? `${doe.label} · ${short(doe.address)}` : 'a new Doe'}</b></div>
             <div><span>Your main wallet</span><b><Enc n={12} /></b></div>
-            <div><span>Venue</span><b>Pump.fun</b></div>
-            <div><span>Paired with</span><b>${pair?.symbol || '…'}</b></div>
-            <div><span>Holder rewards</span><b>{rewards ? 'on' : 'off'}</b></div>
+            <div><span>Venue</span><b>{curve ? 'Doe curve' : 'Pump.fun'}</b></div>
+            <div><span>Paired with</span><b>{curve ? 'SOL' : `$${pair?.symbol || '…'}`}</b></div>
+            {!curve && <div><span>Holder rewards</span><b>{rewards ? 'on' : 'off'}</b></div>}
+            {curve && <div><span>Token</span><b>Token-2022, 6 decimals</b></div>}
             <div><span>First buy</span><b>{dev ? `${sol(dev)} SOL` : 'none'}</b></div>
             <div><span>The Doe needs</span><b>{sol(need)} SOL{cfg?.solUsd ? ` · ${usd(need * cfg.solUsd)}` : ''}</b></div>
           </div>
@@ -176,10 +196,10 @@ export default function Launch() {
           <button className="btn primary full" style={{ marginTop: 18 }} disabled={busy || uploading || (ready && missing.length > 0)} onClick={launch}>
             {busy ? 'Working…' : !doe ? 'Create a Doe to launch' : !doe.backedUp ? 'Back up your Doe to launch' : missing.length ? `Add ${missing.join(', ')}` : 'Launch from a Doe'}
           </button>
-          {busy && <Relay compact stage={/Approve/.test(step) ? 1 : /Launching/.test(step) ? 2 : 1} doeLabel={doe?.label} />}
+          {busy && <Relay compact stage={/Approve/.test(step) ? 1 : /Launching/.test(step) ? 2 : 1} doeLabel={doe?.label} venue={curve ? 'Doe curve' : 'Pump.fun'} />}
           {step && <p className="step-line"><i className="dot" />{step}</p>}
           {err && <p className="msg">{err}</p>}
-          <p className="small muted" style={{ marginTop: 14 }}>If the Doe is short of SOL, your main wallet is asked to send the difference first. {rewards ? 'With holder rewards on there is no creator fee to collect.' : 'Creator fees from Pump.fun are paid to the Doe, so keep its backup.'} <Link to="/how">How it works</Link></p>
+          <p className="small muted" style={{ marginTop: 14 }}>If the Doe is short of SOL, your main wallet is asked to send the difference first. {curve ? 'The coin\'s mint belongs to its curve contract: nobody, Doe included, can mint more than the curve sells.' : rewards ? 'With holder rewards on there is no creator fee to collect.' : 'Creator fees from Pump.fun are paid to the Doe, so keep its backup.'} <Link to="/how">How it works</Link></p>
         </aside>
       </div>
       {setup && <DoeSetup existing={doe && !doe.backedUp ? doe : null} close={() => setSetup(false)} onReady={(d) => pick(d.address)} />}

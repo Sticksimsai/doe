@@ -62,7 +62,7 @@ export default function Coin() {
       if (side === 'buy') {
         if (!(a > 0)) throw new Error('Enter an amount in SOL.');
         setStep('Checking the disposable wallet');
-        await ensureFunded(doe!, a * (1 + feePct / 100) + BUFFER, { publicKey: publicKey?.toBase58() || null, sign: signTransaction, connect: () => setVisible(true) }, setStep);
+        await ensureFunded(doe!, a + (coin?.engine === 'curve' ? 0.004 : a * feePct / 100) + BUFFER, { publicKey: publicKey?.toBase58() || null, sign: signTransaction, connect: () => setVisible(true) }, setStep);
         setStep(`Buying from ${doe!.label}, nothing to approve`);
         await D.payFee(doe!, await run({ owner: doe!.address, mint, side: 'buy', amount: a, slippage: slip }, 'first'));
         setMsg({ ok: true, text: `Bought $${coin?.symbol || 'coin'}. It is held by ${doe!.label}.` }); setAmount('');
@@ -94,17 +94,18 @@ export default function Coin() {
               <h1><Cipher text={coin.name} once /></h1>
               <div className="sub">
                 <span>${coin.symbol}</span>
-                <span className={coin.onCurve ? 'tag hl' : 'tag'}>{coin.onCurve ? 'On the Pump.fun curve' : coin.graduated ? 'Graduated' : coin.dex || 'Listed'}</span>
+                <span className={coin.onCurve ? 'tag hl' : 'tag'}>{coin.onCurve ? (coin.engine === 'curve' ? 'On the Doe curve' : 'On the Pump.fun curve') : coin.graduated ? (coin.engine === 'curve' ? 'Curve complete' : 'Graduated') : coin.dex || 'Listed'}</span>
                 {coin.viaDoe && <span className="tag ok">Launched with Doe</span>}
                 {coin.holderRewards && <span className="tag ok">Holder rewards</span>}
                 {coin.quoteSymbol && coin.quoteSymbol !== 'SOL' && <span className="tag">Paired with ${coin.quoteSymbol}</span>}
                 <Copy text={coin.mint}>{short(coin.mint, 5)}</Copy>
-                <a className="link out" href={`https://pump.fun/coin/${coin.mint}`} target="_blank" rel="noreferrer">Pump.fun <Out /></a>
+                {coin.engine !== 'curve' && <a className="link out" href={`https://pump.fun/coin/${coin.mint}`} target="_blank" rel="noreferrer">Pump.fun <Out /></a>}
+                {coin.engine === 'curve' && coin.curve && <a className="link out" href={solscan(coin.curve)} target="_blank" rel="noreferrer">Curve contract <Out /></a>}
                 <a className="link out" href={solscan(coin.mint, 'token')} target="_blank" rel="noreferrer">Solscan <Out /></a>
               </div>
             </div>
           </div>
-          {!coin.isPump && <p className="msg" style={{ marginTop: 14 }}>This does not look like a Pump.fun coin. Trading it from here may not work.</p>}
+          {!coin.isPump && coin.engine !== 'curve' && <p className="msg" style={{ marginTop: 14 }}>This does not look like a Pump.fun coin. Trading it from here may not work.</p>}
           <div className="stats">
             <div><span>Market cap</span><b><Num value={compact(coin.marketCap)} /></b></div>
             <div><span>Price</span><b><Num value={price(coin.priceUsd)} /></b></div>
@@ -112,7 +113,7 @@ export default function Coin() {
             <div><span>24h change</span><b className={coin.change24h === null ? '' : coin.change24h >= 0 ? 'up' : 'down'}>{coin.change24h === null ? '—' : `${coin.change24h >= 0 ? '+' : ''}${coin.change24h.toFixed(1)}%`}</b></div>
           </div>
           {coin.onCurve && coin.progress !== null && (<>
-            <div className="row between small" style={{ marginBottom: 6 }}><span className="label">Bonding curve</span><span className="mono">{Math.round(coin.progress * 100)}% to graduation</span></div>
+            <div className="row between small" style={{ marginBottom: 6 }}><span className="label">Bonding curve</span><span className="mono">{Math.round(coin.progress * 100)}% {coin.engine === 'curve' ? 'of the curve sold' : 'to graduation'}</span></div>
             <div className="prog"><i style={{ width: `${Math.round(coin.progress * 100)}%` }} /></div>
           </>)}
           <Chart mint={coin.mint} live={coin.priceUsd} />
@@ -164,10 +165,10 @@ export default function Coin() {
           <button className="btn primary full" disabled={busy || (ready && side === 'buy' && !a) || (ready && side === 'sell' && !held)} onClick={trade}>
             {busy ? 'Working…' : !doe ? 'Create a Doe to trade' : !doe.backedUp ? 'Back up your Doe to trade' : label}
           </button>
-          {(busy || msg?.ok) && <Relay compact stage={msg?.ok && !busy ? 3 : /Approve/.test(step) ? 1 : /Buying|Selling/.test(step) ? 2 : 1} doeLabel={doe?.label} />}
+          {(busy || msg?.ok) && <Relay compact stage={msg?.ok && !busy ? 3 : /Approve/.test(step) ? 1 : /Buying|Selling/.test(step) ? 2 : 1} doeLabel={doe?.label} venue={coin.engine === 'curve' ? 'Doe curve' : 'Pump.fun'} />}
           {step && <p className="step-line"><i className="dot" />{step}</p>}
           {msg && <p className={msg.ok ? 'msg ok' : 'msg'}>{msg.text}</p>}
-          <p className="small muted" style={{ marginTop: 14 }}>Estimates ignore price impact and Pump.fun's own fee. Your main wallet is only asked to sign when the Doe needs more SOL.</p>
+          <p className="small muted" style={{ marginTop: 14 }}>{coin.engine === 'curve' ? 'Estimates ignore price impact. The trade gets at least the curve\'s price less your slippage, or it does not happen.' : 'Estimates ignore price impact and Pump.fun\'s own fee.'} Your main wallet is only asked to sign when the Doe needs more SOL.</p>
         </aside>
       </div>
       {setup && <DoeSetup existing={doe && !doe.backedUp ? doe : null} close={() => setSetup(false)} onReady={(d) => pick(d.address)} />}

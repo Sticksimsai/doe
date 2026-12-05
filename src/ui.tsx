@@ -303,8 +303,8 @@ export function useSpotlight() {
   }, []);
 }
 
-/** Main wallet → Doe → Pump.fun, drawn as it happens. `stage` 0 idle loop, 1 loading the Doe, 2 the Doe acting, 3 done. */
-export function Relay({ stage = 0, compact = false, doeLabel = 'Doe' }: { stage?: 0 | 1 | 2 | 3; compact?: boolean; doeLabel?: string }) {
+/** Main wallet → Doe → the venue, drawn as it happens. `stage` 0 idle loop, 1 loading the Doe, 2 the Doe acting, 3 done. */
+export function Relay({ stage = 0, compact = false, doeLabel = 'Doe', venue = 'Pump.fun' }: { stage?: 0 | 1 | 2 | 3; compact?: boolean; doeLabel?: string; venue?: string }) {
   const [auto, setAuto] = useState(1);
   useEffect(() => { if (stage !== 0 || still()) return; const t = setInterval(() => setAuto((a) => (a % 3) + 1), 2600); return () => clearInterval(t); }, [stage]);
   const s = stage || auto;
@@ -314,7 +314,7 @@ export function Relay({ stage = 0, compact = false, doeLabel = 'Doe' }: { stage?
       <div className={`r-wire ${s === 1 ? 'run' : s > 1 ? 'done' : ''}`}><i /><i /><i /><span>SOL</span></div>
       <div className={`r-node mid ${s >= 2 ? 'lit' : ''}`}><span className="r-k">{doeLabel}</span><b>disposable</b><em>signs the trade</em></div>
       <div className={`r-wire ${s === 2 ? 'run' : s > 2 ? 'done' : ''}`}><i /><i /><i /><span>trade</span></div>
-      <div className={`r-node ${s >= 3 ? 'lit' : ''}`}><span className="r-k">Pump.fun</span><b>the coin</b><em>never meets your wallet</em></div>
+      <div className={`r-node ${s >= 3 ? 'lit' : ''}`}><span className="r-k">{venue}</span><b>the coin</b><em>never meets your wallet</em></div>
       <div className="r-wall"><span>your main wallet stays behind this line</span></div>
     </div>
   );

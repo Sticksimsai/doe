@@ -8,7 +8,7 @@ import React, { createContext, useContext, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { BrowserRouter, Routes, Route, NavLink, Link, useLocation } from 'react-router-dom';
 import { ConnectionProvider, WalletProvider } from '@solana/wallet-adapter-react';
-import { api, type Config } from './api';
+import { api, venue, Venue, type Config } from './api';
 import { ConnectProvider, ConnectButton, CipherField, Enc, useSpotlight, ToastProvider } from './ui';
 import { compact, type FeedCoin } from './api';
 import Home from './pages/Home';
@@ -50,12 +50,12 @@ function Shell() {
       <div className="file-strip"><div className="wrap">
         <span>File <b>Nº {String(cfg?.launches ?? 0).padStart(4, '0')}</b></span>
         <span className="hide-s">Subject <Enc n={8} group={0} /></span>
-        <span className="hide-s">Venue <b>Pump.fun · Solana</b></span>
+        <span className="hide-s">Venue <b>{Venue(cfg)} · Solana</b></span>
         <span className="push">SOL <b>{cfg?.solUsd ? '$' + cfg.solUsd.toFixed(2) : '…'}</b></span>
         <span>Doe fee <b>{cfg ? (cfg.feeBps / 100).toFixed(1) + '%' : '…'}</b></span>
       </div></div>
       {wire.length > 3 && (
-        <div className="wire" aria-label="New coins on Pump.fun"><div className="wire-track">
+        <div className="wire" aria-label={`New coins on ${venue(cfg)}`}><div className="wire-track">
           {[...wire, ...wire].map((c, i) => <Link key={i} to={`/coin/${c.mint}`}><b>${c.symbol}</b>{c.name}<i>{c.marketCapSol && cfg?.solUsd ? compact(c.marketCapSol * cfg.solUsd) : 'new'}</i></Link>)}
         </div></div>
       )}

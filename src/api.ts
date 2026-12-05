@@ -5,10 +5,13 @@ export type CoinInfo = {
   mint: string; name: string; symbol: string; image: string; description: string;
   priceSol: number; priceUsd: number; marketCap: number; liquidityUsd: number; volume24h: number; change24h: number | null;
   pair: string | null; dex: string | null; onCurve: boolean; graduated: boolean; progress: number | null;
-  isPump: boolean; viaDoe: boolean; quote?: string; quoteSymbol?: string; holderRewards?: boolean; createdAt: number | null; solUsd: number;
+  isPump: boolean; viaDoe: boolean; engine?: 'curve'; curve?: string; quote?: string; quoteSymbol?: string; holderRewards?: boolean; createdAt: number | null; solUsd: number;
 };
 export type FeedCoin = { mint: string; name: string; symbol: string; image: string; marketCapSol?: number; creator?: string; createdAt: number };
-export type Config = { feeBps: number; feeWallet: string | null; pinata: boolean; solUsd: number; launches: number };
+export type Config = { feeBps: number; feeWallet: string | null; pinata: boolean; solUsd: number; launches: number; engine?: 'curve' | 'pump' };
+/** Where coins launch and trade: Doe's own curve once it is switched on, Pump.fun until then. */
+export const venue = (cfg?: Config | null) => (cfg?.engine === 'curve' ? 'the Doe curve' : 'Pump.fun');
+export const Venue = (cfg?: Config | null) => (cfg?.engine === 'curve' ? 'The Doe curve' : 'Pump.fun');
 
 export async function api<T = any>(path: string, body?: unknown): Promise<T> {
   const res = await fetch(path, body === undefined ? undefined : { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });

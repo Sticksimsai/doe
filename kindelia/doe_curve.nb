@@ -1,0 +1,140 @@
+// Doe's bonding curve: one coin sold along x·y = k with virtual reserves
+// (Pump.fun's numbers), its token a real SPL mint that this contract owns.
+//
+//   init(argm = [fee wallet w0 w1 w2 w3, fee bps])
+//   first call (in the launch, atomically): argm = the token's metadata as
+//     the token service takes it: [decimals, name.., symbol.., uri..]
+//   then, any wallet:
+//     call with coin, argm [0, min tokens]        buy: tokens to the caller
+//     call with argm [1, tokens, min lamports]    sell: burns the caller's
+//                                                  tokens, pays it SOL
+//
+// Units: SOL on the curve in 1000-lamport units, tokens whole (the mint has
+// 6 decimals). A trade fails (no arm) if it gets less than its minimum, or
+// would sell past the cap: at 793.1 M tokens sold the curve is complete.
+// The fee (bps of the trade's SOL) goes to the fee wallet, paid by the
+// contract itself.
+
+Hash = @0;
+Data = @1;
+Actn = @2;
+B    = ⊤ | ⊤;
+Cfg  = Hash & U64;                          // fee wallet, fee bps
+Cur  = U64 & U64 & U64 & U64 & U64 & Cfg;   // vS, vT, k, sold, cap, cfg
+S    = Cfg                                  // fresh: no mint yet
+     | Cur                                  // ready
+     | Cur                                  // the mint asked for
+     | Cur & Hash & U64                     // buy: fee paid; mint `out` to the buyer
+     | Cur & U64                            // buy: minted; answer `out`
+     | Cur & Hash & U64 & U64               // sell: burnt; pay the seller, then the fee
+     | Cur & U64                            // sell: paid; the fee next
+     | Cur;                                 // sell: fee paid
+IO   = (S & Data) | (Actn & S);
+
+// The token service: H("kindelia-solana:token").
+tok : Hash = (4526951267350925110, 10410348660768892956, 3977140294821745096, 15707683326897976507);
+
+both : B & B → B = λ! λ{ -: λ$ λ-y. -$; +: λ$ λy. y; };
+
+// ceil(a / b)
+cdiv : U64 & U64 → U64 = λ! λ+a. λ+b. [[[a + b] - 1] / b];
+
+fw  : Cur → Hash = λ! λ-a. λ! λ-b. λ! λ-c. λ! λ-d. λ! λ-e. λ! λh. λ-n. h;
+bps : Cur → U64  = λ! λ-a. λ! λ-b. λ! λ-c. λ! λ-d. λ! λ-e. λ! λ-h. λn. n;
+
+// 30 SOL and 1,073,000,000 tokens, virtual; 793,100,000 for sale.
+start : Cfg → Cur = λcfg. (30000000, 1073000000, 32190000000000000, 0, 793100000, cfg);
+
+init : Data → S = λ{ +: λ! λa. λ{ +: λ! λb. λ{ +: λ! λc. λ{ +: λ! λd. λ{ +: λ! λn. λ-r.
+  -((a, b, c, d), n) } } } } };
+
+mint_arg : Hash & U64 → Data = λ! λ! λa. λ! λb. λ! λc. λd. λn.
+  +(1, +(a, +(b, +(c, +(d, +([n * 1000000], -$))))));
+
+// Buy
+// ---
+
+buy : Cur & Hash & U64 & U64 → IO =
+  λ! λ+cur. λ! λfrom. λ! λ+coin. λmin.
+  buy2(cur, from, min, [[coin * bps(cur)] / 10000], coin);
+
+// the new virtual SOL: what the coin brings in, less the fee
+buy2 : Cur & Hash & U64 & U64 & U64 → IO =
+  λ! λ! λ+vs. λ! λvt. λ! λk. λ! λsold. λ! λcap. λcfg. λ! λfrom. λ! λmin. λ! λ+fee. λcoin.
+  buy3((vs, vt, k, sold, cap, cfg), from, min, fee, [vs + [[coin - fee] / 1000]]);
+
+// the new virtual tokens: ceil(k / ns)
+buy3 : Cur & Hash & U64 & U64 & U64 → IO =
+  λ! λ! λ-vs. λ! λvt. λ! λ+k. λ! λsold. λ! λcap. λcfg. λ! λfrom. λ! λmin. λ! λfee. λ+ns.
+  buy4((ns, cdiv(k, ns), k, sold, cap, cfg), vt, from, min, fee);
+
+// out = vt - nt, at least `min`, more than 0, within the cap
+buy4 : Cur & U64 & Hash & U64 & U64 → IO =
+  λ! λ! λns. λ! λ+nt. λ! λk. λ! λ+sold. λ! λ+cap. λcfg. λ! λ+vt. λ! λfrom. λ! λmin. λfee.
+  buy5(both([min < [[vt - nt] + 1]], both([[sold + [vt - nt]] < [cap + 1]], [0 < [vt - nt]])),
+       (ns, nt, k, [sold + [vt - nt]], cap, cfg), from, [vt - nt], fee);
+
+buy5 : B & Cur & Hash & U64 & U64 → IO = λ! λ{
+  +: λ$ λ! λ+cur. λ! λto. λ! λout. λfee. +(++-(fw(cur), fee, -$), +++-(cur, to, out));
+};
+
+// Sell
+// ----
+
+sell : Cur & Hash & U64 & U64 → IO =
+  λ! λ! λvs. λ! λ+vt. λ! λ+k. λ! λ+sold. λ! λcap. λcfg. λ! λfrom. λ! λ+amount. λmin.
+  sell2(both([amount < [sold + 1]], [0 < amount]),
+        (cdiv(k, [vt + amount]), [vt + amount], k, [sold - amount], cap, cfg),
+        [[vs - cdiv(k, [vt + amount])] * 1000], from, amount, min);
+
+sell2 : B & Cur & U64 & Hash & U64 & U64 → IO = λ! λ{
+  +: λ$ λ! λ+cur. λ! λ+lam. λ! λfrom. λ! λamount. λmin.
+       sell3([[lam * bps(cur)] / 10000], cur, lam, from, amount, min);
+};
+
+sell3 : U64 & Cur & U64 & Hash & U64 & U64 → IO =
+  λ! λ+fee. λ! λcur. λ! λ+lam. λ! λfrom. λ! λamount. λmin.
+  sell4(both([min < [[lam - fee] + 1]], [0 < [lam - fee]]), cur, from, [lam - fee], fee, amount);
+
+sell4 : B & Cur & Hash & U64 & U64 & U64 → IO = λ! λ{
+  +: λ$ λ! λcur. λ! λto. λ! λpay. λ! λfee. λamount.
+       +(++-(tok, 0, +(2, +([amount * 1000000], -$))), +++++-(cur, to, pay, fee));
+};
+
+// Calls
+// -----
+
+route : B & Cur & Hash & U64 & Data → IO = λ! λ{
+  -: λ$ λ! λcur. λ! λfrom. λ! λ-coin. λ{ +: λ! λamount. λ{ +: λ! λmin. λ-r. sell(cur, from, amount, min) } };
+  +: λ$ λ! λcur. λ! λfrom. λ! λcoin. λ{ +: λ! λmin. λ-r. buy(cur, from, coin, min) };
+};
+
+ready : Cur & Hash & U64 & Data → IO =
+  λ! λcur. λ! λfrom. λ! λcoin. λ{ +: λ! λop. λrest. route([op == 0], cur, from, coin, rest) };
+
+main : S & Hash & U64 & U64 & Data → IO = λ! λ{
+  -: λcfg. λ! λ-from. λ! λ-coin. λ! λ-h. λmeta.
+       +(++-(tok, 0, +(0, meta)), ++-start(cfg));
+  +: λ{
+    -: λcur. λ! λfrom. λ! λcoin. λ! λ-h. λargm. ready(cur, from, coin, argm);
+    +: λ{
+      -: λcur. λ! λ-f. λ! λ-c. λ! λ-h. λ-ans. -(+-cur, -$);
+      +: λ{
+        -: λ! λcur. λ! λto. λ+out. λ! λ-f. λ! λ-c. λ! λ-h. λ-ans.
+             +(++-(tok, 0, mint_arg(to, out)), ++++-(cur, out));
+        +: λ{
+          -: λ! λcur. λout. λ! λ-f. λ! λ-c. λ! λ-h. λ-ans. -(+-cur, +(out, -$));
+          +: λ{
+            -: λ! λcur. λ! λto. λ! λpay. λfee. λ! λ-f. λ! λ-c. λ! λ-h. λ-ans.
+                 +(++-(to, pay, -$), ++++++-(cur, fee));
+            +: λ{
+              -: λ! λ+cur. λfee. λ! λ-f. λ! λ-c. λ! λ-h. λ-ans.
+                   +(++-(fw(cur), fee, -$), +++++++cur);
+              +: λcur. λ! λ-f. λ! λ-c. λ! λ-h. λ-ans. -(+-cur, -$);
+            };
+          };
+        };
+      };
+    };
+  };
+};
