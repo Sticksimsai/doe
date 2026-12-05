@@ -5,6 +5,7 @@ export type CoinInfo = {
   mint: string; name: string; symbol: string; image: string; description: string;
   priceSol: number; priceUsd: number; marketCap: number; liquidityUsd: number; volume24h: number; change24h: number | null;
   pair: string | null; dex: string | null; onCurve: boolean; graduated: boolean; progress: number | null;
+  raised?: number | null; raiseTarget?: number | null; gradMcapUsd?: number | null;
   isPump: boolean; viaDoe: boolean; quote?: string; quoteSymbol?: string; holderRewards?: boolean; createdAt: number | null; solUsd: number;
 };
 export type FeedCoin = { mint: string; name: string; symbol: string; image: string; marketCapSol?: number; creator?: string; createdAt: number };

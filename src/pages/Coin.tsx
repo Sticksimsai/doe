@@ -11,6 +11,9 @@ import Chart from '../chart';
 
 const BUFFER = 0.01; // SOL kept aside for the coin's token account and network fees
 
+const amtText = (n: number) => n.toLocaleString('en-US', { maximumFractionDigits: n >= 1000 ? 0 : n >= 10 ? 1 : 2 });
+const pctText = (p: number) => { const v = p * 100; return `${v > 0 && v < 10 ? v.toFixed(1) : Math.round(v)}%`; };
+
 export default function Coin() {
   const { mint = '' } = useParams();
   const cfg = useConfig();
@@ -112,8 +115,12 @@ export default function Coin() {
             <div><span>24h change</span><b className={coin.change24h === null ? '' : coin.change24h >= 0 ? 'up' : 'down'}>{coin.change24h === null ? '—' : `${coin.change24h >= 0 ? '+' : ''}${coin.change24h.toFixed(1)}%`}</b></div>
           </div>
           {coin.onCurve && coin.progress !== null && (<>
-            <div className="row between small" style={{ marginBottom: 6 }}><span className="label">Bonding curve</span><span className="mono">{Math.round(coin.progress * 100)}% to graduation</span></div>
-            <div className="prog"><i style={{ width: `${Math.round(coin.progress * 100)}%` }} /></div>
+            <div className="row between small" style={{ marginBottom: 6 }}>
+              <span className="label">Bonding curve</span>
+              <span className="mono">{pctText(coin.progress)} raised{coin.raiseTarget ? ` · ${amtText(coin.raised || 0)} of ${amtText(coin.raiseTarget)} ${coin.quoteSymbol || 'SOL'}` : ''}</span>
+            </div>
+            <div className="prog"><i style={{ width: `${Math.max(1, coin.progress * 100)}%` }} /></div>
+            {coin.gradMcapUsd ? <div className="small muted" style={{ marginTop: 6 }}>Graduates at about {compact(coin.gradMcapUsd)} market cap.</div> : null}
           </>)}
           <Chart mint={coin.mint} live={coin.priceUsd} />
           {coin.description && <p className="muted" style={{ marginTop: 16, maxWidth: 680 }}>{coin.description}</p>}

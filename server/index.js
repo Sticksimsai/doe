@@ -120,6 +120,18 @@ const dexToken = (mint) => dexTokCache(mint, async () => {
   return (d?.pairs || []).filter((p) => p.chainId === 'solana' && p.baseToken?.address === mint).sort((a, b) => (b.liquidity?.usd || 0) - (a.liquidity?.usd || 0))[0] || null;
 });
 
+// How far a curve is from graduating, measured by what has been raised against what the curve needs in total.
+// Read from the curve's own reserves, so it holds for any pairing token. Tokens sold runs well ahead of this early on,
+// because the first tokens are the cheapest: a curve with 46% of its tokens sold has raised about 18% of the total.
+const curveProgress = (c, q, vTok, vQuote, realTok) => {
+  const raised = Number(c.realQuoteReserves) / 10 ** q.decimals, floor = vTok - realTok;
+  if (c.complete) return { progress: 1, raised, target: raised, gradMcapUsd: null };
+  if (!(floor > 0) || !(vQuote > 0)) return { progress: null, raised, target: null, gradMcapUsd: null };
+  const toGo = vQuote * realTok / floor, target = raised + toGo;
+  const gradPrice = (vQuote + toGo) / floor, supply = Number(c.tokenTotalSupply) / 1e6 || 1e9;
+  return { progress: target > 0 ? Math.min(1, Math.max(0, raised / target)) : 0, raised, target, gradMcapUsd: gradPrice * supply * q.priceUsd };
+};
+
 // The Pump.fun bonding curve account for a coin: what it is paired with, its price and how far it is from graduating.
 const curveOf = (mint) => curveCache(mint, async () => {
   const [pda] = PublicKey.findProgramAddressSync([Buffer.from('bonding-curve'), new PublicKey(mint).toBuffer()], PUMP_PROGRAM);
@@ -131,7 +143,7 @@ const curveOf = (mint) => curveCache(mint, async () => {
   const priceQuote = vTok ? vQuote / vTok : 0, priceUsd = priceQuote * q.priceUsd;
   return { pda: pda.toBase58(), quote, quoteSymbol: q.symbol, quoteDecimals: q.decimals, quoteUsd: q.priceUsd, holderRewards: !!c.isHolderReward, priceQuote, priceUsd,
     priceSol: quote === WSOL ? priceQuote : (sol ? priceUsd / sol : 0), supply: Number(c.tokenTotalSupply) / 1e6 || 1e9, realUsd: (Number(c.realQuoteReserves) / 10 ** q.decimals) * q.priceUsd,
-    complete: c.complete, progress: c.complete ? 1 : Math.min(1, Math.max(0, 1 - realTok / 793_100_000)) };
+    complete: c.complete, ...curveProgress(c, q, vTok, vQuote, realTok) };
 }).catch((e) => { console.error('curve', mint, e?.message || e); return null; });
 
 const coinInfo = (mint) => dexCache(mint, async () => {
@@ -150,6 +162,7 @@ const coinInfo = (mint) => dexCache(mint, async () => {
     liquidityUsd: pair?.liquidity?.usd || (curve ? curve.realUsd * 2 : 0), volume24h: pair?.volume?.h24 || 0, change24h: pair?.priceChange?.h24 ?? null,
     pair: pair?.pairAddress || null, dex: pair?.dexId || (curve ? 'pumpfun' : null),
     onCurve: !!curve && !curve.complete, graduated: !!curve?.complete, progress: curve?.progress ?? null,
+    raised: curve?.raised ?? null, raiseTarget: curve?.target ?? null, gradMcapUsd: curve?.gradMcapUsd ?? null,
     quote: curve?.quote || (pair?.quoteToken?.address ?? WSOL), quoteSymbol: curve?.quoteSymbol || pair?.quoteToken?.symbol || 'SOL', holderRewards: !!curve?.holderRewards,
     isPump: !!curve || /pump/i.test(pair?.dexId || '') || mint.endsWith('pump'), viaDoe: !!own?.live, createdAt: own?.createdAt || pair?.pairCreatedAt || null, solUsd: sol,
   };
