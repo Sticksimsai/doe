@@ -627,14 +627,25 @@ const EXT = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'imag
 // The two together are too large for a plain transaction. A lookup table holds the accounts that are the same
 // for every launch on a pair, which brings it under the limit. One table per pair, made once by the first Doe
 // that needs it, then frozen: nobody can change or close it, and every later launch on that pair reuses it.
+// The creator fee a new coin carries. Pump.fun lets a coin set its own rate only when it is paired with a token (not SOL
+// or USDC, where its standard schedule always applies), and only up to a ceiling it sets. Asked for 1%, capped at that ceiling.
+const CREATOR_FEE_BPS = Math.max(0, Math.round(Number(process.env.CREATOR_FEE_BPS ?? 100)));
+const globalCache = cached(5 * 60_000);
+async function creatorFeeFor(solPair, rq) {
+  if (solPair || !CREATOR_FEE_BPS || !rq || P.isSol(rq.mint) || rq.mint.equals(P.USDC_MINT)) return 0;
+  const g = await globalCache('g', () => pumpSdk.fetchGlobal()).catch(() => null);
+  if (!g?.creatorFeeConfigurable) return 0;
+  return Math.min(CREATOR_FEE_BPS, Number(g.maxConfigurableCreatorFeeBps?.toString?.() ?? g.maxConfigurableCreatorFeeBps ?? 0));
+}
 async function createBuyIxs({ mint, owner, name, symbol, uri, holderReward, rq, quoteAmount, solPair }) {
   const [global, feeConfig, quoteControl] = await Promise.all([pumpSdk.fetchGlobal(), pumpSdk.fetchFeeConfig(), pumpSdk.fetchQuoteControl()]);
-  const base = { mint, name, symbol, uri, creator: owner, user: owner, mayhemMode: false, holderReward };
+  const creatorFeeBps = await creatorFeeFor(solPair, rq);
+  const base = { mint, name, symbol, uri, creator: owner, user: owner, mayhemMode: false, holderReward, ...(creatorFeeBps ? { creatorFeeBps: new P.BN(creatorFeeBps) } : {}) };
   if (solPair) {
     const amount = P.getBuyTokenAmountFromSolAmount({ global, feeConfig, mintSupply: null, bondingCurve: null, amount: quoteAmount, quoteMint: P.SOL_MINT });
     return P.PUMP_SDK.createV2AndBuyInstructions({ ...base, global, amount, solAmount: quoteAmount });
   }
-  const amount = P.getBuyTokenAmountFromSolAmount({ global, feeConfig, mintSupply: null, bondingCurve: null, amount: quoteAmount, quoteMint: rq.mint, quoteControl, ...(rq.pumpQuote ? { pumpQuote: rq.pumpQuote.curve } : {}) });
+  const amount = P.getBuyTokenAmountFromSolAmount({ global, feeConfig, mintSupply: null, bondingCurve: null, amount: quoteAmount, quoteMint: rq.mint, quoteControl, ...(creatorFeeBps ? { creatorFeeBps: new P.BN(creatorFeeBps) } : {}), ...(rq.pumpQuote ? { pumpQuote: rq.pumpQuote.curve } : {}) });
   return P.PUMP_SDK.createV2AndBuyV2Instructions({ ...base, quoteMint: rq.mint, quoteTokenProgram: rq.quoteTokenProgram, ...(rq.pumpQuote ? { pumpQuote: rq.pumpQuote.accounts } : {}), global, amount, quoteAmount, slippage: 1 });
 }
 const wantedCache = cached(10 * 60_000);
@@ -749,7 +760,8 @@ app.post('/api/launch/build', wrap(async (req, res) => {
     quote: solPair ? WSOL : quote.toBase58(), holderRewards: holderReward, meta: { ...meta, image } };
   save();
 
-  const base = { mint, name, symbol, uri, creator: owner, user: owner, mayhemMode: false, holderReward,
+  const creatorFeeBps = await creatorFeeFor(solPair, rq);
+  const base = { mint, name, symbol, uri, creator: owner, user: owner, mayhemMode: false, holderReward, ...(creatorFeeBps ? { creatorFeeBps: new P.BN(creatorFeeBps) } : {}),
     ...(solPair ? {} : { quoteMint: rq.mint, quoteTokenProgram: rq.quoteTokenProgram, ...(rq.pumpQuote ? { pumpQuote: rq.pumpQuote.accounts } : {}) }) };
   // SOL pair: the coin is created and the first buy made in one transaction. Token pair: both will not fit in one,
   // so the coin is created here and the first buy follows straight after, paid with what the swap brought in.
@@ -993,7 +1005,7 @@ app.get('/api/diag/route', diag(async (q) => {
 app.get('/api/diag/create', diag(async (q) => {
   const payer = new PublicKey(q.payer), mint = Keypair.generate().publicKey, quote = q.quote ? new PublicKey(q.quote) : P.SOL_MINT;
   const r = await pumpSdk.resolveQuoteMint(quote);
-  const base = { mint, name: 'Diag', symbol: 'DIAG', uri: 'https://example.com/m.json', creator: payer, user: payer, mayhemMode: false, holderReward: q.hr !== '0',
+  const base = { mint, name: 'Diag', symbol: 'DIAG', uri: 'https://example.com/m.json', creator: payer, user: payer, mayhemMode: false, holderReward: q.hr !== '0', ...(q.fee ? { creatorFeeBps: new P.BN(String(q.fee)) } : {}),
     ...(P.isSol(quote) ? {} : { quoteMint: r.mint, quoteTokenProgram: r.quoteTokenProgram, ...(r.pumpQuote ? { pumpQuote: r.pumpQuote.accounts } : {}) }) };
   let ixs;
   if (q.buy) {
@@ -1030,6 +1042,7 @@ app.get('/api/diag/atomic', diag(async (q) => {
   return out;
 }));
 app.get('/api/diag/flywheel', diag(async (q) => { const mint = String(q.mint || FW.mint); return { config: { ...FW }, wallet: fwKey?.publicKey.toBase58() || null, holders: await fwHolders(mint).then((h) => ({ ...h, list: h.list.slice(0, 8), count: h.list.length })), picks: await fwPicks(mint), plan: await flywheelRound({ mint, dry: true }) }; }));
+app.get('/api/diag/global', diag(async () => { const g = await pumpSdk.fetchGlobal(); const n = (v) => v?.toString?.() ?? v; return { creatorFeeConfigurable: g.creatorFeeConfigurable, maxConfigurableCreatorFeeBps: n(g.maxConfigurableCreatorFeeBps), creatorFeeBasisPoints: n(g.creatorFeeBasisPoints), feeBasisPoints: n(g.feeBasisPoints), isHolderRewardEnabled: g.isHolderRewardEnabled, asked: CREATOR_FEE_BPS }; }));
 app.get('/api/diag/portal', diag(async (q) => {
   const r = await fetch(PUMPPORTAL, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ publicKey: q.payer, action: q.side || 'buy', mint: q.mint, amount: q.side === 'sell' ? '100%' : Number(q.sol || 0.01), denominatedInSol: q.side === 'sell' ? 'false' : 'true', slippage: 25, priorityFee: 0.0005, pool: q.pool || 'auto' }) });
   if (r.status !== 200) return { status: r.status, body: (await r.text()).slice(0, 200) };
