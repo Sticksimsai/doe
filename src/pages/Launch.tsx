@@ -5,7 +5,7 @@ import { useWalletModal } from '@solana/wallet-adapter-react-ui';
 import { useVanityMint } from '../vanity';
 import { api, short, sol, signAndSend, usd } from '../api';
 import * as D from '../disposable';
-import { Cipher, DoeSetup, Enc, Relay, Thumb, ensureFunded, useActiveDoe, useToast } from '../ui';
+import { Cipher, DoePicker, DoeSetup, Enc, Relay, Thumb, ensureFunded, useActiveDoe, useToast } from '../ui';
 import { useConfig } from '../main';
 
 const LAUNCH_COST = 0.035; // SOL set aside for Pump.fun's creation cost, accounts and network fees
@@ -122,7 +122,7 @@ export default function Launch() {
             </div>
             {!useMain && (
               <div className="fromrow">
-                {all.length ? <select value={doe?.address || ''} onChange={(e) => pick(e.target.value)}>{all.map((d) => <option key={d.address} value={d.address}>{d.label} · {short(d.address)}{d.backedUp ? '' : ' · not backed up'}</option>)}</select> : <span className="small muted">No Doe in this browser yet.</span>}
+                {all.length ? <DoePicker all={all} value={doe?.address} onPick={pick} /> : <span className="small muted">No Doe in this browser yet.</span>}
                 <button type="button" className="btn sm" onClick={() => setSetup(true)}>New Doe</button>
               </div>
             )}

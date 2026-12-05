@@ -741,3 +741,23 @@ a.tilt { display: block; text-decoration: none; }
 @media (max-width: 560px) { .fw-grid { grid-template-columns: 1fr; } .fw-node { width: 78px; padding: 6px 4px; } .fw-node b { font-size: 15px; } .fw-node span { display: none; } .fw-core b { font-size: 44px; } .fw-core { width: 120px; } .fw-core u { font-size: 9px; }
   .fw-pick { grid-template-columns: 18px 34px minmax(0, 1fr) auto 34px; } .fw-pick .fw-bar { display: none; } .fw-log p b { min-width: 0; margin-right: 8px; } }
 @media (prefers-reduced-motion: reduce) { .fw-wheel .r1, .fw-wheel .r2, .fw-wheel .spokes, .fw-wheel .orbit, .fwc::before { animation: none; } }
+
+/* choosing a Doe: the site's own list in place of the browser's dropdown */
+.dpick { position: relative; min-width: 0; } .fromrow .dpick { flex: 1; }
+.dpick-btn, .dpick-list button { display: flex; align-items: center; gap: 10px; width: 100%; text-align: left; cursor: pointer; color: var(--ink); white-space: nowrap; }
+.dpick-btn { height: 46px; padding: 0 14px; background: var(--card); border: 1px solid var(--line-2); border-radius: 2px; transition: border-color .2s, box-shadow .2s; }
+.dpick-btn:hover, .dpick.open .dpick-btn, .dpick-btn:focus-visible { border-color: var(--hl); outline: 0; } .dpick.open .dpick-btn { box-shadow: 0 0 0 3px rgba(157,255,200,.08); }
+.dpick b { font: 400 17px/1 var(--display); letter-spacing: .04em; text-transform: uppercase; }
+.dpick span { font: 500 12.5px var(--mono); color: var(--muted); }
+.dpick em { font: 500 9.5px var(--mono); font-style: normal; letter-spacing: .12em; text-transform: uppercase; color: var(--red); border: 1px solid currentColor; padding: 2px 6px; }
+.dpick-btn svg { margin-left: auto; color: var(--muted); transition: transform .2s, color .2s; flex: none; } .dpick.open .dpick-btn svg { transform: rotate(180deg); color: var(--hl); }
+.dpick-list { position: absolute; z-index: 40; left: 0; right: 0; top: calc(100% + 6px); min-width: 230px; max-height: 280px; overflow: auto; background: #0a0d0c; border: 1px solid rgba(157,255,200,.4);
+  box-shadow: 0 24px 50px -10px #000, 0 0 40px -14px rgba(157,255,200,.35); animation: dpick-in .14s ease-out; }
+@keyframes dpick-in { from { opacity: 0; transform: translateY(-4px); } }
+.dpick-list button { padding: 11px 14px; background: none; border: 0; border-bottom: 1px solid var(--line-2); } .dpick-list button:last-child { border-bottom: 0; }
+.dpick-list button.at { background: rgba(157,255,200,.07); }
+.dpick-list i { width: 7px; height: 7px; flex: none; border: 1px solid var(--faint); } .dpick-list button.on i { background: var(--hl); border-color: var(--hl); box-shadow: 0 0 10px rgba(157,255,200,.7); }
+.dpick-list button.on b { color: var(--hl); } .dpick-list span { margin-left: auto; }
+.dpick.sm .dpick-btn { height: 34px; padding: 0 10px; gap: 8px; } .dpick.sm b { font-size: 14.5px; } .dpick.sm span { font-size: 12px; }
+.dpick.sm .dpick-list { left: auto; right: 0; }
+.dpick.sm .dpick-btn em { display: none; } .dpick.sm .dpick-list { min-width: 290px; }

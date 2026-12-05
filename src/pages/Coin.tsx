@@ -5,7 +5,7 @@ import { useWalletModal } from '@solana/wallet-adapter-react-ui';
 import { api, compact, price, qty, short, sol, solscan, usd, signAndSend, type CoinInfo } from '../api';
 import * as D from '../disposable';
 import type { Balances } from '../disposable';
-import { Cipher, Copy, DoeSetup, Num, Out, Relay, Thumb, ensureFunded, useActiveDoe, useToast } from '../ui';
+import { Cipher, Copy, DoePicker, DoeSetup, Num, Out, Relay, Thumb, ensureFunded, useActiveDoe, useToast } from '../ui';
 import { useConfig } from '../main';
 import Chart from '../chart';
 
@@ -136,7 +136,7 @@ export default function Coin() {
               <div className="row between">
                 <span className="label">Trading as</span>
                 {all.length > 1
-                  ? <select value={doe.address} onChange={(e) => pick(e.target.value)} style={{ width: 'auto' }}>{all.map((d) => <option key={d.address} value={d.address}>{d.label} · {short(d.address)}</option>)}</select>
+                  ? <DoePicker small all={all} value={doe.address} onPick={pick} />
                   : <b className="mono" style={{ fontSize: 13 }}>{doe.label} · {short(doe.address)}</b>}
               </div>
               <div className="row between"><span className="muted">Holds</span><span className="mono" style={{ fontSize: 12.5 }}>{bal ? `${sol(bal.sol)} SOL · ${qty(held)} $${coin.symbol}` : '…'}</span></div>

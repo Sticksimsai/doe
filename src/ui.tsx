@@ -377,6 +377,45 @@ export function DoeId({ label, address, sol: bal, createdAt, n = 1 }: { label: s
   );
 }
 
+/** Picks which Doe to use. A list in the site's own style, in place of the browser's dropdown. */
+export function DoePicker({ all, value, onPick, small = false }: { all: Doe[]; value?: string | null; onPick: (address: string) => void; small?: boolean }) {
+  const [open, setOpen] = useState(false), [at, setAt] = useState(0);
+  const ref = useRef<HTMLDivElement>(null);
+  const cur = all.find((d) => d.address === value) || all[0];
+  useEffect(() => {
+    if (!open) return;
+    setAt(Math.max(0, all.findIndex((d) => d.address === cur?.address)));
+    const out = (e: MouseEvent) => { if (!ref.current?.contains(e.target as Node)) setOpen(false); };
+    document.addEventListener('mousedown', out); return () => document.removeEventListener('mousedown', out);
+  }, [open]);
+  const key = (e: React.KeyboardEvent) => {
+    if (e.key === 'Escape') return setOpen(false);
+    if (!open && (e.key === 'ArrowDown' || e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); return setOpen(true); }
+    if (!open) return;
+    if (e.key === 'ArrowDown') { e.preventDefault(); setAt((i) => (i + 1) % all.length); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); setAt((i) => (i - 1 + all.length) % all.length); }
+    else if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onPick(all[at].address); setOpen(false); }
+  };
+  if (!cur) return null;
+  const a = (x: string) => `${x.slice(0, 4)}…${x.slice(-4)}`;
+  return (
+    <div className={`dpick ${small ? 'sm' : ''} ${open ? 'open' : ''}`} ref={ref} onKeyDown={key}>
+      <button type="button" className="dpick-btn" aria-haspopup="listbox" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <b>{cur.label}</b><span>{a(cur.address)}</span>{!cur.backedUp && <em>not backed up</em>}
+        <svg viewBox="0 0 12 12" width="10" height="10" aria-hidden><path d="M2 4l4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.6" /></svg>
+      </button>
+      {open && <div className="dpick-list" role="listbox">
+        {all.map((d, i) => (
+          <button type="button" key={d.address} role="option" aria-selected={d.address === cur.address} className={`${d.address === cur.address ? 'on' : ''} ${i === at ? 'at' : ''}`}
+            onMouseEnter={() => setAt(i)} onClick={() => { onPick(d.address); setOpen(false); }}>
+            <i /><b>{d.label}</b>{!d.backedUp && <em>not backed up</em>}<span>{a(d.address)}</span>
+          </button>
+        ))}
+      </div>}
+    </div>
+  );
+}
+
 /** A lattice of points lit by two drifting waves that interfere: the "quantum" backdrop of the hero. */
 export function WaveField() {
   const ref = useRef<HTMLCanvasElement>(null);
