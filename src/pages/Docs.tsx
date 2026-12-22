@@ -2,7 +2,7 @@ import { Link } from 'react-router-dom';
 import { useConfig } from '../main';
 import { Cipher } from '../ui';
 
-const S: [string, string][] = [['what', 'What Doe is'], ['buy', 'Buying and selling'], ['launch', 'Launching'], ['keys', 'Keys and backups'], ['fees', 'Fees'], ['privacy', 'Privacy, plainly'], ['limits', 'Limits']];
+const S: [string, string][] = [['what', 'What Doe is'], ['buy', 'Buying and selling'], ['launch', 'Launching'], ['keys', 'Keys and backups'], ['fees', 'Fees'], ['privacy', 'Privacy, plainly'], ['zec', 'Pairing with Zcash'], ['limits', 'Limits']];
 
 export default function Docs() {
   const cfg = useConfig();
@@ -59,6 +59,17 @@ export default function Docs() {
             <h2>Privacy, plainly</h2>
             <p>Doe keeps your main wallet away from coins. That is a safety benefit: a bad coin, a malicious approval or a fake site can only reach what is in the Doe.</p>
             <p>It also means the coin's history shows the Doe's address, not yours. But the SOL you send to a Doe is an ordinary public transfer. Anyone who looks up the Doe can see which wallet loaded it, and where its withdrawals go. Doe does not make you anonymous and should not be used as if it does.</p>
+          </section>
+          <section id="zec">
+            <h2>Pairing with Zcash</h2>
+            <p>A coin on Pump.fun trades against one other token, its pair. On the launch form you can pick ZEC. The ZEC used here is Zcash bridged to Solana, one of the tokens Pump.fun lists for pairing.</p>
+            <ul>
+              <li>The coin is priced in ZEC and its curve holds ZEC. People buying on Doe still pay in SOL; it is swapped into ZEC on the way in and back on the way out.</li>
+              <li>With holder rewards on, holders are paid in ZEC. With them off, the creator fee builds up in ZEC for the wallet that launched the coin.</li>
+              <li>On Solana this ZEC is an ordinary public token. The launch, every trade and every payout can be seen by anyone, exactly as with a SOL pair.</li>
+              <li>ZEC becomes private only on Zcash itself, in a shielded address, where amounts and addresses are encrypted. To get there you bridge the ZEC out of Solana and shield it in a Zcash wallet. The bridge out is public. What happens after shielding is not.</li>
+            </ul>
+            <p>Doe does not bridge or shield anything for you, does not hide who launched or traded, and is not a mixer. Pairing with ZEC decides what the coin pays in. What you do with that ZEC afterwards is your own step, on Zcash.</p>
           </section>
           <section id="limits">
             <h2>Limits</h2>

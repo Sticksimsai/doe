@@ -796,3 +796,22 @@ a.tilt { display: block; text-decoration: none; }
 .bl-sg button.on { background: var(--hl); border-color: var(--hl); color: #03130a; } .bl-sg button.on i { color: #03130a; }
 .bl-sg b { display: block; font-weight: 500; font-size: 14px; line-height: 1.4; overflow-wrap: anywhere; }
 .bl-sg span { display: inline-block; margin-top: 5px; font: 600 9.5px var(--mono); letter-spacing: .14em; text-transform: uppercase; padding: 2px 6px; border: 1px solid currentColor; color: #e6c15a; } .bl-sg span.shipped { color: var(--hl); }
+
+/* ── Zcash pairing ── */
+.quickpair { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.quickpair button { height: 32px; padding: 0 12px; background: transparent; border: 1px solid var(--line-2); cursor: pointer; font: 500 12px var(--mono); color: var(--muted); display: inline-flex; align-items: center; gap: 8px; }
+.quickpair button i { font-style: normal; font-size: 10px; letter-spacing: .12em; text-transform: uppercase; color: #f4b728; }
+.quickpair button:hover, .quickpair button.on { border-color: var(--hl); color: var(--hl); background: rgba(157,255,200,.08); }
+.msg.zecnote { margin-top: 12px; border-color: rgba(244,183,40,.45); background: rgba(244,183,40,.06); color: var(--ink); line-height: 1.55; }
+.msg.zecnote b { color: #f4b728; }
+.zecflow { position: relative; display: grid; grid-template-columns: 1fr 34px 1fr 34px 1fr 34px 1fr; align-items: center; gap: 0; padding: 26px 22px; }
+.zf { min-width: 0; display: grid; gap: 6px; }
+.zf span { font: 500 10.5px var(--mono); letter-spacing: .14em; text-transform: uppercase; color: var(--muted); }
+.zf b { font: 400 30px/1 var(--display); letter-spacing: .02em; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.zf em { font-style: normal; font-size: 13px; color: var(--muted); }
+.zf.shield b { color: #f4b728; }
+.zarrow { height: 1px; background: linear-gradient(90deg, transparent, var(--hl)); position: relative; margin: 0 6px; }
+.zarrow::after { content: ''; position: absolute; right: 0; top: -3px; width: 7px; height: 7px; border-top: 1px solid var(--hl); border-right: 1px solid var(--hl); transform: rotate(45deg); }
+.zarrow.dash { background: repeating-linear-gradient(90deg, #f4b728 0 4px, transparent 4px 8px); }
+.zarrow.dash::after { border-color: #f4b728; }
+@media (max-width: 860px) { .zecflow { grid-template-columns: 1fr; gap: 14px; } .zarrow { width: 1px; height: 18px; margin: 0 0 0 4px; background: linear-gradient(180deg, transparent, var(--hl)); } .zarrow::after { right: -3px; top: auto; bottom: 0; transform: rotate(135deg); } .zarrow.dash { background: repeating-linear-gradient(180deg, #f4b728 0 4px, transparent 4px 8px); } }

@@ -82,8 +82,28 @@ export default function Home() {
         )}
       </Reveal>
 
+      <Reveal as="section" className="sec zec">
+        <div className="sec-head" id="zec">
+          <div><span className="label">// 03 · zcash pairing</span><h2>Pair your coin <mark>with Zcash</mark></h2><p>Pick ZEC as the pair when you launch. The coin trades against Zcash on Pump.fun, and what it pays out is paid in Zcash.</p></div>
+          <Link to="/launch?pair=zec" className="btn primary">Launch a ZEC pair →</Link>
+        </div>
+        <div className="zecflow card"><i className="tick tl" /><i className="tick tr" /><i className="tick bl" /><i className="tick br" />
+          <div className="zf"><span>01 · created by</span><b>A Doe</b><em>your wallet is not on the coin</em></div>
+          <i className="zarrow" />
+          <div className="zf"><span>02 · trades against</span><b>$ZEC</b><em>on Pump.fun, in public</em></div>
+          <i className="zarrow" />
+          <div className="zf"><span>03 · pays out in</span><b>$ZEC</b><em>holder rewards or creator fee</em></div>
+          <i className="zarrow dash" />
+          <div className="zf shield"><span>04 · your own step</span><b>Shielded <Enc n={6} /></b><em>bridge out to Zcash, then shield</em></div>
+        </div>
+        <div className="two" style={{ marginTop: 14 }}>
+          <Tilt className="card fact pop-in" max={5}><b>What you get</b><p>A coin whose creator on record is a disposable wallet, and whose rewards or fees arrive in ZEC. ZEC is the one asset here you can later move into a shielded Zcash address, where amounts and addresses are encrypted.</p></Tilt>
+          <Tilt className="card fact no pop-in" max={5}><b>What stays public</b><p>Everything on Solana. ZEC here is a bridged token, so the launch, each trade, each payout and the bridge out can all be seen. Shielding happens on Zcash, in your own wallet. Doe does not do it and is not a mixer.</p></Tilt>
+        </div>
+      </Reveal>
+
       <Reveal as="section" className="sec">
-        <div className="sec-head"><div><span className="label">// 03 · the fine print</span><h2>What it does, <mark>and does not</mark></h2><p>Doe is a safety tool. It is plain about its limits.</p></div></div>
+        <div className="sec-head"><div><span className="label">// 04 · the fine print</span><h2>What it does, <mark>and does not</mark></h2><p>Doe is a safety tool. It is plain about its limits.</p></div></div>
         <div className="two">
           <Tilt className="card fact pop-in" max={5}><b>It keeps your main wallet out of it</b><p>Your main wallet never signs a trade or an approval, so a bad coin or a fake site has nothing to reach. Only what you loaded into the Doe is ever exposed.</p></Tilt>
           <Tilt className="card fact pop-in" max={5}><b>It keeps you off the coin's record</b><p>The launch or trade is recorded under the Doe's address. Anyone looking at the coin sees the disposable wallet, not yours.</p></Tilt>

@@ -3,6 +3,7 @@
 export type LogEntry = { at: string; kind: 'fix' | 'ship' | 'open'; title: string; body: string };
 
 export const LOG: LogEntry[] = [
+  { at: '2026-12-22 23:20', kind: 'open', title: 'Pair a coin with Zcash', body: 'ZEC bridged to Solana is one of the tokens Pump.fun lists for pairing. It now has its own button on the launch form and a section on the home page that says what it does: rewards or fees arrive in ZEC, and everything on Solana stays public. Shielding is something you do yourself on Zcash. A real launch on a ZEC pair has not been seen yet.' },
   { at: '2026-12-05 16:55', kind: 'open', title: 'Coins pair with $DOE by default', body: 'New launches are paired with the main token unless you pick another. Because $DOE is itself a Pump.fun coin, the step that turns SOL into it now goes through Pump.fun. Creating a coin on this pair checks out in simulation. A real launch and a real trade on it have not been seen yet.' },
   { at: '2026-12-05 15:50', kind: 'ship', title: 'First coin with a doe address', body: 'Anonymous Inu launched with an address ending in doe. That is the first real one, so the feature is proven.' },
   { at: '2026-12-05 14:20', kind: 'ship', title: 'Community suggestions', body: 'A box on this page where anyone can add an idea and vote others up. The most wanted sit at the top. Plain text, three a day.' },

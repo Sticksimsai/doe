@@ -105,13 +105,14 @@ const quoteList = () => quotesCache('all', async () => {
     const r = await getJson(RPC_URL, 12_000, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'getAssetBatch', params: { ids } }) });
     for (const a of r?.result || []) if (a?.id) info[a.id] = a;
   } catch (e) { console.error('quotes meta', e?.message || e); }
-  const rank = (m) => (m === P.PUMP_MINT.toBase58() ? 0 : m === WSOL ? 1 : m === P.USDC_MINT.toBase58() ? 2 : 3);
+  const ZEC = 'A7bdiYdS5GjqGFtxf17ppRHtDKPkkRqbKtR27dxvQXaS'; // Zcash bridged to Solana, kept near the top of the list
+  const rank = (m) => (m === P.PUMP_MINT.toBase58() ? 0 : m === WSOL ? 1 : m === P.USDC_MINT.toBase58() ? 2 : m === ZEC ? 3 : 4);
   const out = list.map((q) => {
     const m = q.mint.toBase58(), a = info[m], ti = a?.token_info || {};
     const sym = m === WSOL ? 'SOL' : (ti.symbol || a?.content?.metadata?.symbol || '').slice(0, 14);
     return { mint: m, symbol: sym || m.slice(0, 4), name: m === WSOL ? 'Solana' : (a?.content?.metadata?.name || sym || m.slice(0, 8)).slice(0, 40),
       image: m === WSOL ? '' : (a?.content?.links?.image || ''), decimals: m === WSOL ? 9 : (ti.decimals ?? null), priceUsd: Number(ti.price_info?.price_per_token) || 0, known: !!sym };
-  }).filter((q) => q.known || rank(q.mint) < 3).sort((x, y) => rank(x.mint) - rank(y.mint) || x.symbol.localeCompare(y.symbol));
+  }).filter((q) => q.known || rank(q.mint) < 4).sort((x, y) => rank(x.mint) - rank(y.mint) || x.symbol.localeCompare(y.symbol));
   // the default pair is a Pump.fun coin, not one of the listed tokens, so it is added by hand at the top
   if (DEFAULT_QUOTE && !out.some((q) => q.mint === DEFAULT_QUOTE)) {
     const i = await coinInfo(DEFAULT_QUOTE).catch(() => null);

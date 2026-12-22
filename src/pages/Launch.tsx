@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useWallet } from '@solana/wallet-adapter-react';
 import { useWalletModal } from '@solana/wallet-adapter-react-ui';
 import { useVanityMint } from '../vanity';
@@ -11,6 +11,7 @@ import { useConfig } from '../main';
 const LAUNCH_COST = 0.035; // SOL set aside for Pump.fun's creation cost, accounts and network fees
 
 type Quote = { mint: string; symbol: string; name: string; image: string };
+export const ZEC_MINT = 'A7bdiYdS5GjqGFtxf17ppRHtDKPkkRqbKtR27dxvQXaS'; // Zcash bridged to Solana, one of the tokens Pump.fun lists for pairing
 
 export default function Launch() {
   const nav = useNavigate();
@@ -27,8 +28,13 @@ export default function Launch() {
   const [picking, setPicking] = useState(false);
   const [find, setFind] = useState('');
   const vanity = useVanityMint();
-  useEffect(() => { api<{ default: string; quotes: Quote[] }>('/api/quotes').then((r) => { setQuotes(r.quotes); setQuote((q) => q || r.default); }).catch(() => {}); }, []);
+  const [params] = useSearchParams();
+  const wantZec = (params.get('pair') || '').toLowerCase() === 'zec'; // /launch?pair=zec opens with Zcash picked
+  useEffect(() => { api<{ default: string; quotes: Quote[] }>('/api/quotes').then((r) => { setQuotes(r.quotes); setQuote((q) => q || (wantZec && r.quotes.some((x) => x.mint === ZEC_MINT) ? ZEC_MINT : r.default)); }).catch(() => {}); }, []);
   const pair = quotes.find((q) => q.mint === quote);
+  const isZec = quote === ZEC_MINT;
+  // the pairs most people want, one tap away: the site's default, Zcash, SOL and USDC
+  const quick = useMemo(() => { const pickSym = (sym: string) => quotes.find((q) => q.symbol === sym); return [quotes[0], quotes.find((q) => q.mint === ZEC_MINT), pickSym('SOL'), pickSym('USDC')].filter((q, i, a): q is Quote => !!q && a.indexOf(q) === i); }, [quotes]);
   const shown = useMemo(() => { const k = find.trim().toLowerCase(); return (k ? quotes.filter((q) => q.symbol.toLowerCase().includes(k) || q.name.toLowerCase().includes(k) || q.mint === find.trim()) : quotes).slice(0, 60); }, [quotes, find]);
   const [img, setImg] = useState<{ url: string; id: string } | null>(null);
   const [uploading, setUploading] = useState(false);
@@ -154,6 +160,7 @@ export default function Launch() {
                 <Thumb src={pair?.image} name={pair?.symbol || '?'} /><b>${pair?.symbol || '…'}</b><em>{pair?.name || 'Loading the list'}</em><u>{picking ? 'Close' : 'Change'}</u>
               </button>
             </div>
+            {quick.length > 1 && <div className="quickpair">{quick.map((q) => <button type="button" key={q.mint} className={q.mint === quote ? 'on' : ''} onClick={() => { setQuote(q.mint); setPicking(false); }}>${q.symbol}{q.mint === ZEC_MINT && <i>Zcash</i>}</button>)}</div>}
             {picking && (
               <div className="pairlist">
                 <input autoFocus value={find} onChange={(e) => setFind(e.target.value)} placeholder={`Search ${quotes.length} listed tokens`} />
@@ -165,6 +172,7 @@ export default function Launch() {
               </div>
             )}
             <p className="small muted" style={{ marginTop: 10 }}>The coin trades against this token on Pump.fun{rewards ? ', and holder rewards are paid in it' : ''}. Buyers on Doe still pay in SOL.</p>
+            {isZec && <p className="msg zecnote"><b>Paired with Zcash.</b> {rewards ? 'Holder rewards are paid in ZEC.' : 'The creator fee builds up in ZEC.'} On Solana this ZEC is a public token like any other, so the launch and every trade stay visible. ZEC only becomes private after you bridge it out to Zcash and shield it in a Zcash wallet. That step is yours, and Doe does not do it for you. <Link to="/how#zec">What this does and does not do</Link></p>}
           </fieldset>
           <fieldset>
             <legend>3 · Links</legend>
